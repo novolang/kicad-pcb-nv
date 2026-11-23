@@ -54,6 +54,7 @@ fn part_of(b: Board, ref: Str) -> Footprint
             rot: 0.0,
             side: "",
             kind: "",
+            pads: 0,
             cx0: 0.0,
             cy0: 0.0,
             cx1: 0.0,
@@ -395,3 +396,17 @@ fn test_plated_holes_in_footprints_named_hole_are_mounting_holes_whatever_the_re
     test.assert_eq(b.holes[0].pad, 6.0)
     test.assert_eq(list.len(kpcbboard.of_kind(b, "hole")), 2)
     test.assert_eq(list.len(kpcbboard.connectors(b)), 0)
+
+@test
+fn test_pegs_of_a_jumper_are_holes_but_only_a_hole_of_its_own_holds_a_screw() [fs]
+    let b = board("pegs")
+    test.assert_eq(list.len(b.holes), 3)
+    test.assert_eq(part_of(b, "JP1").pads, 3)
+    test.assert_eq(part_of(b, "MT1").pads, 1)
+    let screws = kpcbboard.mount_holes(b, 2.0)
+    test.assert_eq(list.len(screws), 1)
+    test.assert_eq(screws[0].owner, "MT1")
+    // The hole of a footprint named for a hole counts whatever its pads, and so does an Edge.Cuts circle.
+    test.assert_eq(list.len(kpcbboard.mount_holes(board("plated_holes"), 2.0)), 2)
+    test.assert_eq(list.len(kpcbboard.mount_holes(board("cutouts"), 2.0)), 1)
+    test.assert_eq(list.len(kpcbboard.mount_holes(board("rect4"), 2.0)), 4)

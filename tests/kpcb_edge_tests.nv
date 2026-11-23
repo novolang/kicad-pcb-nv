@@ -478,3 +478,17 @@ fn test_a_hole_pad_with_no_position_or_size_sits_at_the_footprint_origin_with_no
     test.assert_eq(x.holes[0].pad, 0.0)
     let square = read_of(board_text(fp("A:B", "    (pad \"\" np_thru_hole circle (at 1 0) (size 3) (drill 3) (layers \"*.Cu\"))\n")))
     test.assert_eq(square.holes[0].pad, 3.0)
+
+@test
+fn test_a_hole_whose_footprint_is_not_on_the_board_is_not_a_mounting_hole()
+    let lost = Hole { x: 1.0, y: 1.0, drill: 3.0, pad: 0.0, kind: "np_pad", owner: "GONE", line: 1, col: 1 }
+    let x = Board { file: "",
+        version: 0,
+        thickness: 1.6,
+        outline: [],
+        cutouts: [],
+        area: 0.0,
+        box: kpcbgeom.rect(0.0, 0.0, 0.0, 0.0),
+        holes: [lost],
+        parts: [] }
+    test.assert_eq(list.len(kpcbboard.mount_holes(x, 2.0)), 0)

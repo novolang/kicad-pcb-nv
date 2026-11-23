@@ -70,7 +70,7 @@ On the board `tests/fixtures/usbc_board.kicad_pcb` the program prints a 4-corner
 5. A board that holds no Edge.Cuts drawing, a second outline outside the first (a panel), and an outline inside a cut-out (an island) are refused. A second outline inside the first is a cut-out.
 6. An arc, a circle and a curve are flattened so that no chord lies more than `arc_tol` (0.01 mm) from the true curve. A circle has at least eight corners and is inscribed.
 7. A part counts as at an edge when the distance from its courtyard to an outline segment is at most `edge_tol` (0.5 mm). The nearest segment names the side.
-8. A pad hole is read as its smaller diameter when it is oval, and its offset is ignored. `mount_holes` takes a minimum drill, since a locating pin of a connector is a non-plated hole too.
+8. A pad hole is read as its smaller diameter when it is oval, and its offset is ignored. `mount_holes` takes a minimum drill and answers only the holes that are a hole of their own: a circle on Edge.Cuts, a hole of a footprint whose name holds `hole`, or the only pad of its footprint. A locating peg of a connector or a jumper is a non-plated hole of a footprint that is something else, and it carries no screw.
 9. `height` is zero and `height_source` is `none` for a part that has no field and matches no table row. That is an unknown height, not a flat part.
 10. The `Height` field is read in millimetres, with or without a trailing `mm`. A field that is not a number is ignored, and the table answers.
 
@@ -96,7 +96,7 @@ novo test tests/kpcb_kicad_tests.nv     # the fixtures and the heights against k
 bash tests/coverage.sh                  # line coverage over src/, merged across the suites
 ```
 
-`tests/fixtures` holds thirteen boards written for this package in the forms of KiCad 5 to 9. All thirteen load in KiCad 10, which the last suite checks with its design rule check. The suite runs `kicad-cli` from the Flatpak `org.kicad.KiCad` and says so when it skips.
+`tests/fixtures` holds fourteen boards written for this package in the forms of KiCad 5 to 9. All fourteen load in KiCad 10, which the last suite checks with its design rule check. The suite runs `kicad-cli` from the Flatpak `org.kicad.KiCad` and says so when it skips.
 
 ## Licence
 

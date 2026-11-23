@@ -57,6 +57,7 @@ pub struct Footprint
     rot: Float
     side: Str
     kind: Str
+    pads: Int
     cx0: Float
     cy0: Float
     cx1: Float
@@ -112,11 +113,24 @@ pub fn of_kind(b: Board, kind: Str) -> [Footprint] []
 pub fn on_side(b: Board, side: Str) -> [Footprint] []
     list.filter(b.parts, p => p.side == side)
 
-// The holes with a drill of at least `min_drill`, in file order.  A
-// housing passes the diameter of its screw, since a locating pin of a
-// connector is a non-plated hole too and carries no screw.
+// The holes that hold a screw, in file order: those with a drill of at
+// least `min_drill`, and that are a hole of their own.  A hole is its
+// own when it is a circle on Edge.Cuts, when its footprint is a
+// mounting hole by its name, or when its footprint has that one pad
+// and no other.  A locating peg of a connector, a jumper or a test
+// connector is a non-plated hole of a footprint that is something
+// else, and carries no screw.
 pub fn mount_holes(b: Board, min_drill: Float) -> [Hole] []
-    list.filter(b.holes, h => h.drill >= min_drill)
+    list.filter(b.holes, h => h.drill >= min_drill and is_own(b, h))
+
+// Whether a hole is a hole of its own: an Edge.Cuts circle, a hole of a
+// footprint of kind `hole`, or the only pad of its footprint.
+fn is_own(b: Board, h: Hole) -> Bool
+    if h.kind == "edge"
+        return true
+    match list.find(b.parts, p => p.ref == h.owner)
+        Some(p) => p.kind == "hole" or p.pads == 1
+        None    => false
 
 // The part with the reference `ref`, or `None`.
 pub fn part(b: Board, ref: Str) -> ?Footprint []
