@@ -13,7 +13,7 @@ use kpcboutline
 // A hole that a screw can pass through, with where it came from.
 //
 // `kind` is "np_pad" for a non-plated pad, "pad" for a plated pad of a
-// footprint named `MountingHole`, and "edge" for a circle on Edge.Cuts
+// footprint whose name holds `hole`, and "edge" for a circle on Edge.Cuts
 // of no more than the reader's hole limit.  `drill` is the hole's
 // diameter, or its smaller diameter for an oval, and `pad` is the
 // diameter of its copper pad, zero when it has none.  `owner` is the

@@ -291,7 +291,7 @@ fn kind_of(ref: Str, name: Str, opening: ?Str) -> Str
         return "other"
     let lib = str.lower(name)
     let pre = ref_prefix(ref)
-    if str.contains(lib, "mountinghole")
+    if str.contains(lib, "hole")
         "hole"
     elif str.contains(lib, "led") or pre == "LED"
         "led"
@@ -361,12 +361,12 @@ fn court_of(court: [Pt], pad_pts: [Pt], tf: Tf) -> Court
 // The hole a pad drills, or `None` when the pad is not a mounting hole.
 //
 // A non-plated pad is a hole of its own.  A plated pad counts only in a
-// footprint whose library name holds `mountinghole`.
+// footprint whose name holds `hole`, as in `MountingHole_3.2mm_M3` and `GSG-HOLE126MIL-COPPER`.
 fn pad_hole(t: SexprTree, p: Int, lib: Str, owner: Str, tf: Tf,
             file: Str) -> Result<?Hole, KpcbFault>
     let drill = drill_of(t, p, file)!
     let ptype = text_at(t, p, 2)
-    let mounting = ptype == "np_thru_hole" or ptype == "thru_hole" and str.contains(lib, "mountinghole")
+    let mounting = ptype == "np_thru_hole" or ptype == "thru_hole" and str.contains(lib, "hole")
     if drill <= 0.0 or not mounting
         return Ok(None)
     let pat = sexprtree.find(t, p, "at")

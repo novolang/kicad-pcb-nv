@@ -7,7 +7,7 @@ A KiCad board file (`.kicad_pcb`) holds a board's outline, its holes and its foo
 | Fact | Where it comes from |
 | --- | --- |
 | Outline | The Edge.Cuts layer: lines, arcs, circles, rectangles, polygons and Bezier curves, joined end to end into closed rings and flattened to a stated tolerance. The largest ring is the outline. Every ring inside it is a cut-out. A graphic inside a footprint counts too. |
-| Mounting holes | Non-plated pads, a plated pad in a footprint named `MountingHole`, and a circle of no more than 6 mm on Edge.Cuts. Each hole has its position, its drill, the diameter of its pad and the footprint it belongs to. |
+| Mounting holes | Non-plated pads, a plated pad in a footprint whose name holds `hole`, and a circle of no more than 6 mm on Edge.Cuts. Each hole has its position, its drill, the diameter of its pad and the footprint it belongs to. |
 | Footprints | The reference, the value, the library name, the position, the rotation and the side. The courtyard as a box in board coordinates, taken from the footprint's courtyard graphics, from its pads when it has none, or from its origin. |
 | 3D model | The file of the first model, with its offset, scale and rotation. |
 | Height | The `Height` field when the footprint has one, else a row of a table of package heights chosen by the footprint name and then by the model's file name. The row is recorded as the source. |
@@ -96,7 +96,7 @@ novo test tests/kpcb_kicad_tests.nv     # the fixtures and the heights against k
 bash tests/coverage.sh                  # line coverage over src/, merged across the suites
 ```
 
-`tests/fixtures` holds twelve boards written for this package in the forms of KiCad 5 to 9. All twelve load in KiCad 10, which the last suite checks with its design rule check. The suite runs `kicad-cli` from the Flatpak `org.kicad.KiCad` and says so when it skips.
+`tests/fixtures` holds thirteen boards written for this package in the forms of KiCad 5 to 9. All thirteen load in KiCad 10, which the last suite checks with its design rule check. The suite runs `kicad-cli` from the Flatpak `org.kicad.KiCad` and says so when it skips.
 
 ## Licence
 

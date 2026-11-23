@@ -384,3 +384,14 @@ fn test_an_open_outline_is_refused_with_the_gap_and_the_last_primitive() [fs]
             test.assert_eq(kpcberr.col_of(e), 2)
             test.assert_eq(e.message(),
                 "open.kicad_pcb:62:2: the Edge.Cuts outline is open: nothing continues it at (100, 100.3)")
+
+@test
+fn test_plated_holes_in_footprints_named_hole_are_mounting_holes_whatever_the_reference() [fs]
+    let b = board("plated_holes")
+    test.assert_eq(list.len(b.holes), 2)
+    test.assert_eq(b.holes[0].kind, "pad")
+    test.assert_eq(b.holes[0].owner, "J4")
+    test.assert_eq(b.holes[0].drill, 3.2)
+    test.assert_eq(b.holes[0].pad, 6.0)
+    test.assert_eq(list.len(kpcbboard.of_kind(b, "hole")), 2)
+    test.assert_eq(list.len(kpcbboard.connectors(b)), 0)

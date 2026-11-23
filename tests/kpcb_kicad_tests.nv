@@ -99,7 +99,8 @@ fn test_every_fixture_loads_in_kicad_and_only_the_open_one_has_an_open_outline()
         "fp_edge",
         "kicad6_fptext",
         "bezier",
-        "edges"]
+        "edges",
+        "plated_holes"]
     for name in names
         let board_file = scratch(name)
         let report = "tests/_work/${name}.drc.json"
