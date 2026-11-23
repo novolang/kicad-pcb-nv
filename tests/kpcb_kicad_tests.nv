@@ -1,0 +1,172 @@
+// kpcb_kicad_tests — the fixtures and the reader against a real KiCad.
+//
+// The suite runs `kicad-cli` of KiCad 9 or later, installed as the
+// Flatpak `org.kicad.KiCad`, and skips every test with a note when it is
+// not there.  It checks three things the other suites cannot:
+//
+//   - that each hand-written fixture is a board KiCad itself loads, and
+//     that the one with a gap in its outline is the one KiCad calls open;
+//   - that the outline area the reader computes is the area of the board
+//     body KiCad exports as a mesh, with the cut-outs and holes taken out;
+//   - that the heights in the table are the heights of the 3D models the
+//     KiCad library ships, as `mesh_height` measures them.
+//
+// The scratch files go to tests/_work, beside the fixtures, because a
+// Flatpak sees the home directory and not /tmp.
+
+use std.test
+use std.fs
+use std.process
+use stlmesh
+use stlread
+use kpcbboard
+use kpcbheights
+use kpcbread
+
+const KICAD = "flatpak run --command=kicad-cli org.kicad.KiCad"
+
+// The directory of the 3D models inside the Flatpak, which the fixtures
+// name through `KICAD8_3DMODEL_DIR`.
+const MODELS = "/app/extensions/Library/3dmodels"
+
+// Whether the KiCad Flatpak is installed.
+fn have_kicad() -> Bool [io]
+    match process.run_ok("command -v flatpak > /dev/null && flatpak info org.kicad.KiCad > /dev/null 2>&1")
+        Some(_) => true
+        None    => false
+
+// Runs a shell command and answers its output and exit status joined as
+// `status: output`.
+fn sh(cmd: Str) -> Str [io]
+    match process.run(cmd)
+        (out, code) => "${code}: ${out}"
+
+// The board fixture `name` copied into the scratch directory, whose path
+// is answered.
+fn scratch(name: Str) -> Str [io, fs]
+    fs.mkdir_all("tests/_work")
+    let dest = "tests/_work/${name}.kicad_pcb"
+    let ignored = sh("cp tests/fixtures/${name}.kicad_pcb ${dest}")
+    dest
+
+// The mesh `kicad-cli pcb export stl` writes for the scratch board
+// `name` with `flags`, read back, or an empty mesh.
+fn exported(name: Str, flags: Str, out: Str) -> stlmesh.StlMesh [io, fs]
+    let dest = "tests/_work/${out}.stl"
+    let said = sh("${KICAD} pcb export stl -f ${flags} -o ${dest} tests/_work/${name}.kicad_pcb")
+    match fs.read_bytes(dest)
+        None    => stlmesh.from_triangles("none", [])
+        Some(s) =>
+            match stlread.read(s)
+                Ok(m)  => m
+                Err(_) => stlmesh.from_triangles("none", [])
+
+// The area of the board body of a mesh: its volume over its thickness.
+fn body_area(m: stlmesh.StlMesh) -> Float
+    let box = stlmesh.bounds(m)
+    stlmesh.volume(m) / stlmesh.height_of(box)
+
+// The reader's area for fixture `name`: the outline minus the cut-outs
+// and minus the holes of its footprints.
+fn read_area(name: Str) -> Float [fs]
+    match fs.read_bytes("tests/fixtures/${name}.kicad_pcb")
+        None    => -1.0
+        Some(s) =>
+            match kpcbread.read(s, name)
+                Err(_) => -1.0
+                Ok(b)  =>
+                    var a = b.area
+                    for c in b.cutouts
+                        a += c.area
+                    for h in b.holes
+                        if h.kind != "edge"
+                            a -= math.pi() * h.drill * h.drill / 4.0
+                    a
+
+@test
+fn test_every_fixture_loads_in_kicad_and_only_the_open_one_has_an_open_outline() [io, fs]
+    if not have_kicad()
+        println("skipped: the KiCad Flatpak is not installed")
+        return
+    let names = ["rect4",
+        "rounded",
+        "usbc_board",
+        "cutouts",
+        "panel",
+        "open",
+        "kicad7_poly",
+        "kicad5_module",
+        "fp_edge",
+        "kicad6_fptext",
+        "bezier",
+        "edges"]
+    for name in names
+        let board_file = scratch(name)
+        let report = "tests/_work/${name}.drc.json"
+        let said = sh("${KICAD} pcb drc --format json --severity-all -o ${report} ${board_file}")
+        test.assert(str.contains(said, "Saved DRC Report"))
+        let text = fs.read(report) ?? ""
+        test.assert(str.len(text) > 100)
+        test.assert_eq(str.contains(text, "invalid_outline"), name == "open")
+
+@test
+fn test_the_outline_area_is_the_area_of_the_board_body_kicad_exports() [io, fs]
+    if not have_kicad()
+        println("skipped: the KiCad Flatpak is not installed")
+        return
+    for name in ["rect4", "rounded", "cutouts"]
+        let board_file = scratch(name)
+        let mesh = exported(name, "--board-only", "body_${name}")
+        test.assert(stlmesh.count(mesh) > 0)
+        let mine = read_area(name)
+        let theirs = body_area(mesh)
+        test.assert(math.abs(mine - theirs) / theirs < 0.002)
+
+// The measured height of the 3D model of `ref` in the scratch board
+// `usbc_board`, for the side it is on.
+fn model_height(ref: Str, side: Str) -> Float [io, fs]
+    let m = exported("usbc_board",
+        "-D KICAD8_3DMODEL_DIR=${MODELS} --no-board-body --component-filter ${ref}",
+        "model_${ref}")
+    if stlmesh.count(m) == 0
+        return -1.0
+    let box = stlmesh.bounds(m)
+    let top = if side == "B"
+        0.0 - box.min_z
+    else
+        box.max_z - 1.6
+    math.max(top, 0.0)
+
+@test
+fn test_the_table_heights_are_the_heights_of_the_library_models_the_fixture_names() [io, fs]
+    if not have_kicad()
+        println("skipped: the KiCad Flatpak is not installed")
+        return
+    let board_file = scratch("usbc_board")
+    match fs.read_bytes("tests/fixtures/usbc_board.kicad_pcb")
+        None    => test.assert(false)
+        Some(s) =>
+            match kpcbread.read(s, "usbc_board")
+                Err(_) => test.assert(false)
+                Ok(b)  =>
+                    for ref in ["J1", "SW1", "D1", "R1", "C1"]
+                        let p = kpcbboard.part(b, ref)
+                        match p
+                            None    => test.assert(false)
+                            Some(q) =>
+                                let measured = model_height(ref, q.side)
+                                test.assert(measured > 0.0)
+                                test.assert(math.abs(measured - q.height) < 0.1)
+
+@test
+fn test_mesh_height_reads_the_stl_kicad_writes_for_one_footprint() [io, fs]
+    if not have_kicad()
+        println("skipped: the KiCad Flatpak is not installed")
+        return
+    let board_file = scratch("usbc_board")
+    let said = sh("${KICAD} pcb export stl -f -D KICAD8_3DMODEL_DIR=${MODELS} --no-board-body --component-filter J1 -o tests/_work/j1.stl ${board_file}")
+    match fs.read_bytes("tests/_work/j1.stl")
+        None    => test.assert(false)
+        Some(s) =>
+            let h = kpcbheights.mesh_height(s, 1.6, "F") ?? -1.0
+            test.assert_approx(h, 3.305, 0.01)

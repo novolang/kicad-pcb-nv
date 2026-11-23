@@ -1,0 +1,111 @@
+// kpcberr — what the board reader refuses, and where.
+//
+// Every fault names the file it was reading.  A fault about a form of
+// the file carries the line and the column of that form, both counted
+// from 1, so a caller prints `file:line:col: message` without a second
+// scan.  A fault about the outline carries the position of the
+// drawing primitive it is about.
+
+// Why the reader refused a board file.
+//
+// ```novo
+// use kpcberr
+//
+// fn main() [io]
+//     println(kpcberr.code_of(KpcbNoOutline("a.kicad_pcb")))   // no-outline
+// ```
+pub enum KpcbFault
+    // The S-expression reader refused the bytes; `text` is its message.
+    KpcbSyntax(file: Str, line: Int, col: Int, text: Str)
+    // The one form of the file is not `kicad_pcb`.
+    KpcbNotBoard(file: Str, line: Int, col: Int)
+    // The `version` of the header is one this reader does not know.
+    KpcbVersion(file: Str, line: Int, col: Int, version: Int)
+    // A form the reader needs is missing a part or holds a wrong one.
+    KpcbMalformed(file: Str, line: Int, col: Int, what: Str)
+    // The Edge.Cuts primitive at this position ends at (x, y) and no
+    // other primitive begins there.
+    KpcbOpenOutline(file: Str, line: Int, col: Int, x: Float, y: Float)
+    // The file has no drawing on Edge.Cuts.
+    KpcbNoOutline(file: Str)
+    // A closed outline at this position lies outside the first one:
+    // the file is a panel of several boards.
+    KpcbPanel(file: Str, line: Int, col: Int)
+    // A closed outline at this position lies inside a cut-out.
+    KpcbIsland(file: Str, line: Int, col: Int)
+
+impl Error for KpcbFault
+    // The one-line report: file, position and what was wrong.
+    fn message(self) -> Str
+        match self
+            KpcbSyntax(f, l, c, t)         => if l == 0
+                "${f}: ${t}"
+            else
+                "${f}:${l}:${c}: ${t}"
+            KpcbNotBoard(f, l, c)          => "${f}:${l}:${c}: the file is not a kicad_pcb board"
+            KpcbVersion(f, l, c, v)        => "${f}:${l}:${c}: board file version ${v} is not one this reader knows"
+            KpcbMalformed(f, l, c, w)      => "${f}:${l}:${c}: ${w}"
+            KpcbOpenOutline(f, l, c, x, y) => "${f}:${l}:${c}: the Edge.Cuts outline is open: nothing continues it at (${x}, ${y})"
+            KpcbNoOutline(f)               => "${f}: the board has no Edge.Cuts outline"
+            KpcbPanel(f, l, c)             => "${f}:${l}:${c}: a second outline lies outside the first: a panel of several boards is not read"
+            KpcbIsland(f, l, c)            => "${f}:${l}:${c}: an outline lies inside a cut-out: islands are not read"
+
+// The line the fault is about, from 1, or 0 for a fault with no
+// position.
+//
+// ```novo
+// use kpcberr
+//
+// fn main() [io]
+//     println("${kpcberr.line_of(KpcbNotBoard("a", 4, 2))}")   // 4
+// ```
+pub fn line_of(f: KpcbFault) -> Int []
+    match f
+        KpcbSyntax(_, l, _, _)         => l
+        KpcbNotBoard(_, l, _)          => l
+        KpcbVersion(_, l, _, _)        => l
+        KpcbMalformed(_, l, _, _)      => l
+        KpcbOpenOutline(_, l, _, _, _) => l
+        KpcbPanel(_, l, _)             => l
+        KpcbIsland(_, l, _)            => l
+        KpcbNoOutline(_)               => 0
+
+// The column the fault is about, from 1, or 0 for a fault with no
+// position.
+//
+// ```novo
+// use kpcberr
+//
+// fn main() [io]
+//     println("${kpcberr.col_of(KpcbNotBoard("a", 4, 2))}")   // 2
+// ```
+pub fn col_of(f: KpcbFault) -> Int []
+    match f
+        KpcbSyntax(_, _, c, _)         => c
+        KpcbNotBoard(_, _, c)          => c
+        KpcbVersion(_, _, c, _)        => c
+        KpcbMalformed(_, _, c, _)      => c
+        KpcbOpenOutline(_, _, c, _, _) => c
+        KpcbPanel(_, _, c)             => c
+        KpcbIsland(_, _, c)            => c
+        KpcbNoOutline(_)               => 0
+
+// A short stable name for the kind of fault, for a caller that
+// branches on it.
+//
+// ```novo
+// use kpcberr
+//
+// fn main() [io]
+//     println(kpcberr.code_of(KpcbPanel("a", 1, 1)))   // panel
+// ```
+pub fn code_of(f: KpcbFault) -> Str []
+    match f
+        KpcbSyntax(_, _, _, _)         => "syntax"
+        KpcbNotBoard(_, _, _)          => "not-board"
+        KpcbVersion(_, _, _, _)        => "version"
+        KpcbMalformed(_, _, _, _)      => "malformed"
+        KpcbOpenOutline(_, _, _, _, _) => "open-outline"
+        KpcbNoOutline(_)               => "no-outline"
+        KpcbPanel(_, _, _)             => "panel"
+        KpcbIsland(_, _, _)            => "island"

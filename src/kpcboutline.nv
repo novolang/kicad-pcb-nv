@@ -1,0 +1,178 @@
+// kpcboutline — the board outline, joined from its drawing primitives.
+//
+// The Edge.Cuts layer holds lines, arcs, circles, rectangles, polygons
+// and curves.  A line, an arc and a curve are open: they are joined end
+// to end into closed rings, in whatever order the file lists them and
+// whichever way each one runs.  A circle, a rectangle and a polygon are
+// closed rings of their own.
+//
+// A ring of the file is a `Loop`.  The largest by area is the outline of
+// the board, and every other ring inside it is a cut-out.  Rings are
+// stored with the winding that lets a reader tell the two apart without
+// a flag: the outline has a positive `kpcbgeom.signed_area` and each
+// cut-out a negative one.
+
+use kpcberr
+use kpcbgeom
+
+// One drawing primitive of the Edge.Cuts layer, flattened to points.
+//
+// An open primitive runs from its first point to its last.  A closed one
+// has its corners in `pts` with the closing edge implied.  A circle
+// keeps its centre and radius beside the corners so a caller can tell a
+// round hole from a many-sided one.
+pub struct Prim
+    pts: [Pt]
+    closed: Bool
+    circle: Bool
+    cx: Float
+    cy: Float
+    r: Float
+    line: Int
+    col: Int
+
+// A closed ring of the outline: the board's outline or one cut-out.
+//
+// `line` and `col` locate the first primitive of the ring in the file.
+pub struct Loop
+    pts: [Pt]
+    area: Float
+    circle: Bool
+    cx: Float
+    cy: Float
+    r: Float
+    line: Int
+    col: Int
+
+// The outline of a board and its cut-outs.
+pub struct Outline
+    outer: Loop
+    cuts: [Loop]
+
+// An open primitive: a line, an arc or a curve already flattened.
+pub fn open_prim(pts: [Pt], line: Int, col: Int) -> Prim []
+    Prim { pts: pts, closed: false, circle: false, cx: 0.0, cy: 0.0, r: 0.0, line: line, col: col }
+
+// A closed primitive: a rectangle or a polygon, given by its corners.
+pub fn closed_prim(pts: [Pt], line: Int, col: Int) -> Prim []
+    Prim { pts: pts, closed: true, circle: false, cx: 0.0, cy: 0.0, r: 0.0, line: line, col: col }
+
+// A circle primitive: its flattened corners, centre and radius.
+pub fn circle_prim(pts: [Pt], c: Pt, r: Float, line: Int, col: Int) -> Prim []
+    Prim { pts: pts, closed: true, circle: true, cx: c.x, cy: c.y, r: r, line: line, col: col }
+
+// The ring a closed primitive makes.
+fn loop_of(p: Prim) -> Loop
+    Loop { pts: p.pts,
+        area: kpcbgeom.signed_area(p.pts),
+        circle: p.circle,
+        cx: p.cx,
+        cy: p.cy,
+        r: p.r,
+        line: p.line,
+        col: p.col }
+
+// The index of an unused open primitive that begins or ends at `at`, or
+// -1.  A primitive that ends there is found by its last point, and the
+// caller reverses it.
+fn continuation(prims: [Prim], used: [Bool], at: Pt, tol: Float) -> Int
+    var found = -1
+    for j in 0..list.len(prims)
+        if found < 0 and not used[j] and not prims[j].closed
+            let pj = prims[j].pts
+            if kpcbgeom.dist(pj[0], at) <= tol or kpcbgeom.dist(pj[list.len(pj) - 1], at) <= tol
+                found = j
+    found
+
+// The points of `next` appended after a ring that ends at `at`: its
+// points in order when it begins there, reversed when it ends there.
+// The shared point is left out.
+fn extension(next: Prim, at: Pt, tol: Float) -> [Pt]
+    let ordered = if kpcbgeom.dist(next.pts[0], at) <= tol
+        next.pts
+    else
+        kpcbgeom.reversed(next.pts)
+    list.slice(ordered, 1, list.len(ordered))
+
+// Joins the primitives into closed rings.
+//
+// Two endpoints within `tol` millimetres are the same point.  An open
+// chain that nothing continues is refused with the position of its last
+// primitive and the point where it stops, which is the gap.  A chain
+// that closes on fewer than three corners is refused the same way.
+pub fn join(file: Str, prims: [Prim], tol: Float) -> Result<[Loop], KpcbFault> []
+    var used: [Bool] = []
+    for _ in 0..list.len(prims)
+        list.push(used, false)
+    var loops: [Loop] = []
+    for i in 0..list.len(prims)
+        if not used[i]
+            used[i] = true
+            if prims[i].closed
+                list.push(loops, loop_of(prims[i]))
+            else
+                var pts = list.clone(prims[i].pts)
+                var last = prims[i]
+                var shut = false
+                while not shut
+                    let end = pts[list.len(pts) - 1]
+                    if list.len(pts) > 2 and kpcbgeom.dist(end, pts[0]) <= tol
+                        shut = true
+                    else
+                        let j = continuation(prims, used, end, tol)
+                        if j < 0
+                            return Err(KpcbOpenOutline(file, last.line, last.col, end.x, end.y))
+                        used[j] = true
+                        last = prims[j]
+                        for q in extension(prims[j], end, tol)
+                            list.push(pts, q)
+                if list.len(pts) < 4
+                    return Err(KpcbOpenOutline(file, prims[i].line, prims[i].col, pts[0].x, pts[0].y))
+                list.push(loops, loop_of(open_ring(prims[i], list.slice(pts, 0, list.len(pts) - 1))))
+    Ok(loops)
+
+// The ring an open chain makes: the chain's first primitive stands for
+// its position, and the ring is not a circle.
+fn open_ring(first: Prim, pts: [Pt]) -> Prim
+    closed_prim(pts, first.line, first.col)
+
+// The ring with the winding that gives it the wanted sign of area.
+fn wound(l: Loop, positive: Bool) -> Loop
+    if (l.area > 0.0) == positive
+        l
+    else
+        Loop { pts: kpcbgeom.reversed(l.pts),
+            area: -l.area,
+            circle: l.circle,
+            cx: l.cx,
+            cy: l.cy,
+            r: l.r,
+            line: l.line,
+            col: l.col }
+
+// Sorts the rings into the outline and its cut-outs.
+//
+// The ring of the largest area is the outline.  A ring whose first
+// corner is outside it is a second board: a panel is refused with the
+// position of that ring.  A ring inside a cut-out is an island and is
+// refused the same way.  The outline comes back with a positive area and
+// the cut-outs with negative ones, each in file order.
+pub fn classify(file: Str, loops: [Loop]) -> Result<Outline, KpcbFault> []
+    if list.len(loops) == 0
+        return Err(KpcbNoOutline(file))
+    var big = 0
+    for i in 0..list.len(loops)
+        if math.abs(loops[i].area) > math.abs(loops[big].area)
+            big = i
+    let outer = wound(loops[big], true)
+    var cuts: [Loop] = []
+    for i in 0..list.len(loops)
+        if i != big
+            let l = loops[i]
+            if not kpcbgeom.inside(outer.pts, l.pts[0])
+                return Err(KpcbPanel(file, l.line, l.col))
+            for k in 0..list.len(loops)
+                if k != big and k != i and math.abs(loops[k].area) > math.abs(l.area) and kpcbgeom.inside(loops[k].pts, l.pts[0])
+                    return Err(KpcbIsland(file, l.line, l.col))
+            list.push(cuts, wound(l, false))
+    Ok(Outline { outer: outer, cuts: cuts })

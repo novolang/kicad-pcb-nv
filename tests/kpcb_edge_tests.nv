@@ -1,0 +1,480 @@
+// kpcb_edge_tests — the refusals of the reader and the shapes at the
+// edge of the format, on boards written inline so that a line and a
+// column can be counted by eye.
+
+use std.test
+use std.bytes
+use kpcberr
+use kpcbgeom
+use kpcbboard
+use kpcbheights
+use kpcbread
+
+fn b(s: Str) -> Bytes
+    bytes.from_str(s)
+
+// A board of the current version with a 20 x 10 outline on line 4, and
+// `extra` from line 5 on.
+fn board_text(extra: Str) -> Str
+    "(kicad_pcb\n  (version 20241229)\n  (general (thickness 1.6))\n  (gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\"))\n" + extra + ")\n"
+
+// A footprint at (5, 5) with the given contents, on its own lines.
+fn fp(name: Str, body: Str) -> Str
+    "  (footprint \"${name}\" (layer \"F.Cu\") (at 5 5)\n" + body + "  )\n"
+
+// The refusal of `text` as `code line:col`, or `ok`.
+fn fault_of(text: Str) -> Str
+    match kpcbread.read(b(text), "t.kicad_pcb")
+        Ok(_)  => "ok"
+        Err(e) => "${kpcberr.code_of(e)} ${kpcberr.line_of(e)}:${kpcberr.col_of(e)}"
+
+// The message of the refusal of `text`, or `ok`.
+fn message_of(text: Str) -> Str
+    match kpcbread.read(b(text), "t.kicad_pcb")
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+// The board `text` reads as, or a board whose file field holds the
+// refusal.
+fn read_of(text: Str) -> Board
+    match kpcbread.read(b(text), "t.kicad_pcb")
+        Ok(x)  => x
+        Err(e) => Board { file: e.message(),
+            version: 0,
+            thickness: 0.0,
+            outline: [],
+            cutouts: [],
+            area: 0.0,
+            box: kpcbgeom.rect(0.0, 0.0, 0.0, 0.0),
+            holes: [],
+            parts: [] }
+
+// The one part of the board `text`.
+fn only_part(text: Str) -> Footprint
+    let x = read_of(text)
+    test.assert_eq(x.file, "t.kicad_pcb")
+    test.assert_eq(list.len(x.parts), 1)
+    x.parts[0]
+
+// ── The header ──────────────────────────────────────────────────────
+
+@test
+fn test_the_reader_of_s_expressions_refuses_first_and_its_position_is_kept()
+    test.assert_eq(fault_of("(kicad_pcb"), "syntax 1:1")
+    test.assert_eq(message_of("(kicad_pcb"), "t.kicad_pcb:1:1: the list opened here is never closed")
+    test.assert_eq(fault_of("(kicad_pcb\n  (a \"b)"), "syntax 2:6")
+
+@test
+fn test_an_empty_file_is_refused_with_no_position()
+    test.assert_eq(fault_of(""), "syntax 0:0")
+    test.assert_eq(message_of("  \n"), "t.kicad_pcb: the input holds no form")
+
+@test
+fn test_a_form_that_is_not_a_board_is_refused_at_its_head()
+    test.assert_eq(fault_of("(kicad_sch (version 20241229))"), "not-board 1:1")
+    test.assert_eq(message_of("\n (footprint)"), "t.kicad_pcb:2:2: the file is not a kicad_pcb board")
+
+@test
+fn test_a_board_with_no_version_is_refused_at_the_root()
+    test.assert_eq(fault_of("(kicad_pcb (general))"), "malformed 1:1")
+    test.assert_eq(message_of("(kicad_pcb)"), "t.kicad_pcb:1:1: the board has no `(version N)`")
+
+@test
+fn test_a_version_outside_kicad_5_to_9_is_refused_by_number_at_its_form()
+    test.assert_eq(fault_of("(kicad_pcb\n  (version 20171129))"), "version 2:3")
+    test.assert_eq(message_of("(kicad_pcb\n  (version 20171129))"),
+        "t.kicad_pcb:2:3: board file version 20171129 is not one this reader knows")
+    test.assert_eq(fault_of("(kicad_pcb\n  (version 20260701))"), "version 2:3")
+    test.assert_eq(message_of("(kicad_pcb (version x))"),
+        "t.kicad_pcb:1:12: board file version 0 is not one this reader knows")
+    test.assert_eq(message_of("(kicad_pcb (version))"),
+        "t.kicad_pcb:1:12: board file version 0 is not one this reader knows")
+
+@test
+fn test_the_oldest_and_the_newest_version_read_are_accepted()
+    let old = "(kicad_pcb (version 20171130) (gr_rect (start 0 0) (end 4 4) (layer Edge.Cuts)))"
+    let new = "(kicad_pcb (version 20260630) (gr_rect (start 0 0) (end 4 4) (layer Edge.Cuts)))"
+    test.assert_eq(fault_of(old), "ok")
+    test.assert_eq(fault_of(new), "ok")
+    test.assert_eq(kpcbread.VERSION_MIN, 20171130)
+    test.assert_eq(kpcbread.VERSION_MAX, 20260630)
+
+@test
+fn test_the_thickness_is_read_from_general_and_is_1_6_when_absent()
+    test.assert_eq(read_of(board_text("")).thickness, 1.6)
+    let t = "(kicad_pcb (version 20241229) (general (thickness 0.8)) (gr_rect (start 0 0) (end 4 4) (layer Edge.Cuts)))"
+    test.assert_eq(read_of(t).thickness, 0.8)
+    let no_thickness = "(kicad_pcb (version 20241229) (general (legacy_teardrops no)) (gr_rect (start 0 0) (end 4 4) (layer Edge.Cuts)))"
+    test.assert_eq(read_of(no_thickness).thickness, 1.6)
+    let bad = "(kicad_pcb (version 20241229) (general (thickness thick)) (gr_rect (start 0 0) (end 4 4) (layer Edge.Cuts)))"
+    test.assert_eq(fault_of(bad), "malformed 1:51")
+
+// ── Numbers and forms ───────────────────────────────────────────────
+
+@test
+fn test_a_footprint_with_no_position_is_refused_at_the_footprint()
+    let text = board_text("  (footprint \"A:B\" (layer \"F.Cu\"))\n")
+    test.assert_eq(fault_of(text), "malformed 5:3")
+    test.assert_eq(message_of(text), "t.kicad_pcb:5:3: this footprint has no `(at x y)`")
+
+@test
+fn test_a_position_that_is_not_a_number_or_lacks_one_is_refused_where_it_stands()
+    let words = "  (footprint \"A:B\" (layer \"F.Cu\") (at five 5))\n"
+    test.assert_eq(fault_of(board_text(words)), "malformed 5:39")
+    test.assert_eq(message_of(board_text(words)), "t.kicad_pcb:5:39: expected a number")
+    let short = "  (footprint \"A:B\" (layer \"F.Cu\") (at 5))\n"
+    test.assert_eq(fault_of(board_text(short)), "malformed 5:35")
+    test.assert_eq(message_of(board_text(short)), "t.kicad_pcb:5:35: a number is missing from this form")
+    let rot = "  (footprint \"A:B\" (layer \"F.Cu\") (at 5 5 up))\n"
+    test.assert_eq(fault_of(board_text(rot)), "malformed 5:43")
+
+@test
+fn test_an_outline_primitive_without_its_points_is_refused_at_the_primitive()
+    let no_start = "(kicad_pcb (version 20241229)\n  (gr_line (end 1 1) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(no_start), "malformed 2:3")
+    test.assert_eq(message_of(no_start), "t.kicad_pcb:2:3: this form has no `(start x y)`")
+    let no_end = "(kicad_pcb (version 20241229)\n  (gr_rect (start 0 0) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(no_end), "malformed 2:3")
+    let word = "(kicad_pcb (version 20241229)\n  (gr_circle (center 0 x) (end 1 1) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(word), "malformed 2:24")
+
+@test
+fn test_a_polygon_a_curve_and_an_arc_that_cannot_be_drawn_are_refused()
+    let two = "(kicad_pcb (version 20241229)\n  (gr_poly (pts (xy 0 0) (xy 1 1)) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(two), "malformed 2:3")
+    test.assert_eq(message_of(two), "t.kicad_pcb:2:3: a polygon needs at least three points")
+    let nopts = "(kicad_pcb (version 20241229)\n  (gr_poly (layer \"Edge.Cuts\")))"
+    test.assert_eq(message_of(nopts), "t.kicad_pcb:2:3: this form has no `(pts ...)`")
+    let curve = "(kicad_pcb (version 20241229)\n  (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 0)) (layer \"Edge.Cuts\")))"
+    test.assert_eq(message_of(curve), "t.kicad_pcb:2:3: a curve needs four control points")
+    let arc = "(kicad_pcb (version 20241229)\n  (gr_arc (start 0 0) (end 1 1) (layer \"Edge.Cuts\")))"
+    test.assert_eq(message_of(arc), "t.kicad_pcb:2:3: an arc needs a `mid` or an `angle`")
+    let sweep = "(kicad_pcb (version 20241229)\n  (gr_arc (start 0 0) (end 1 1) (angle wide) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(sweep), "malformed 2:40")
+
+@test
+fn test_graphics_on_other_layers_and_text_on_edge_cuts_are_left_alone()
+    let extra = "  (gr_line (start 0 0) (end 99 99) (layer \"F.SilkS\"))\n  (gr_text \"hi\" (at 1 1) (layer \"Edge.Cuts\"))\n  (via (at 3 3) (size 0.6) (drill 0.3))\n"
+    let x = read_of(board_text(extra))
+    test.assert_eq(x.file, "t.kicad_pcb")
+    test.assert_eq(x.area, 200.0)
+
+// ── The outline ─────────────────────────────────────────────────────
+
+@test
+fn test_a_board_with_no_edge_cuts_is_refused_with_no_position()
+    let text = "(kicad_pcb (version 20241229) (general (thickness 1.6)))"
+    test.assert_eq(fault_of(text), "no-outline 0:0")
+    test.assert_eq(message_of(text), "t.kicad_pcb: the board has no Edge.Cuts outline")
+
+fn triangle(gap: Float) -> Str
+    "(kicad_pcb (version 20241229)\n  (gr_line (start 0 0) (end 10 0) (layer \"Edge.Cuts\"))\n  (gr_line (start 10 0) (end 0 10) (layer \"Edge.Cuts\"))\n  (gr_line (start 0 ${10.0 + gap}) (end 0 0) (layer \"Edge.Cuts\")))"
+
+@test
+fn test_endpoints_within_the_join_tolerance_are_one_point()
+    let x = read_of(triangle(0.005))
+    test.assert_eq(x.file, "t.kicad_pcb")
+    test.assert_eq(list.len(x.outline), 3)
+    test.assert_approx(x.area, 50.0, 0.1)
+    test.assert_eq(fault_of(triangle(0.02)), "open-outline 3:3")
+    var o = kpcbread.options()
+    o.join_tol = 0.05
+    match kpcbread.read_with(b(triangle(0.02)), "t.kicad_pcb", o)
+        Ok(y)  => test.assert_eq(list.len(y.outline), 3)
+        Err(_) => test.assert(false)
+
+@test
+fn test_a_chain_that_closes_on_two_points_is_refused_at_its_first_primitive()
+    let text = "(kicad_pcb (version 20241229)\n  (gr_line (start 0 0) (end 10 0) (layer \"Edge.Cuts\"))\n  (gr_line (start 10 0) (end 0 0) (layer \"Edge.Cuts\")))"
+    test.assert_eq(fault_of(text), "open-outline 2:3")
+    test.assert_eq(message_of(text),
+        "t.kicad_pcb:2:3: the Edge.Cuts outline is open: nothing continues it at (0, 0)")
+
+@test
+fn test_a_ring_inside_a_cut_out_is_an_island_and_is_refused()
+    let extra = "  (gr_rect (start 2 2) (end 18 8) (layer \"Edge.Cuts\"))\n  (gr_rect (start 5 4) (end 8 6) (layer \"Edge.Cuts\"))\n"
+    test.assert_eq(fault_of(board_text(extra)), "island 6:3")
+    test.assert_eq(message_of(board_text(extra)),
+        "t.kicad_pcb:6:3: an outline lies inside a cut-out: islands are not read")
+
+@test
+fn test_an_outline_drawn_the_other_way_round_is_wound_the_same_way()
+    let text = "(kicad_pcb (version 20241229)\n  (gr_poly (pts (xy 0 0) (xy 0 10) (xy 20 10) (xy 20 0)) (layer \"Edge.Cuts\")))"
+    let x = read_of(text)
+    test.assert_eq(x.file, "t.kicad_pcb")
+    test.assert_eq(x.area, 200.0)
+    test.assert(kpcbgeom.signed_area(x.outline) > 0.0)
+
+@test
+fn test_a_cut_out_drawn_the_other_way_round_keeps_a_negative_area()
+    let extra = "  (gr_poly (pts (xy 2 2) (xy 2 4) (xy 4 4) (xy 4 2)) (layer \"Edge.Cuts\"))\n"
+    let x = read_of(board_text(extra))
+    test.assert_eq(list.len(x.cutouts), 1)
+    test.assert_eq(x.cutouts[0].area, -4.0)
+
+// ── Footprints, pads and holes ──────────────────────────────────────
+
+@test
+fn test_with_no_courtyard_the_pads_stand_in_for_it_and_with_no_pads_the_origin()
+    let pads = fp("A:B", "    (pad \"1\" smd rect (at 0 0) (size 2 1) (layers \"F.Cu\"))\n")
+    let p = only_part(board_text(pads))
+    test.assert_eq(p.court, "pads")
+    test.assert_eq(p.cx0, 4.0)
+    test.assert_eq(p.cy0, 4.5)
+    test.assert_eq(p.cx1, 6.0)
+    test.assert_eq(p.cy1, 5.5)
+    let none = only_part(board_text(fp("A:B", "")))
+    test.assert_eq(none.court, "point")
+    test.assert_eq(none.cx0, 5.0)
+    test.assert_eq(none.cy1, 5.0)
+
+@test
+fn test_a_pad_with_no_position_or_size_is_a_point_and_one_size_means_a_square()
+    let bare = only_part(board_text(fp("A:B", "    (pad \"1\" smd rect (layers \"F.Cu\"))\n")))
+    test.assert_eq(bare.court, "pads")
+    test.assert_eq(bare.cx0, 5.0)
+    test.assert_eq(bare.cx1, 5.0)
+    let square = only_part(board_text(fp("A:B", "    (pad \"1\" smd rect (at 1 0) (size 2) (layers \"F.Cu\"))\n")))
+    test.assert_eq(square.cx0, 5.0)
+    test.assert_eq(square.cx1, 7.0)
+    test.assert_eq(square.cy0, 4.0)
+    test.assert_eq(square.cy1, 6.0)
+
+@test
+fn test_an_oval_drill_gives_its_smaller_diameter_and_an_offset_is_ignored()
+    let oval = fp("A:B",
+        "    (pad \"\" np_thru_hole oval (at 0 0) (size 1 2) (drill oval 1 2) (layers \"*.Cu\"))\n    (pad \"\" np_thru_hole oval (at 2 0) (size 2 1) (drill oval 2 1.5) (layers \"*.Cu\"))\n")
+    let x = read_of(board_text(oval))
+    test.assert_eq(list.len(x.holes), 2)
+    test.assert_eq(x.holes[0].drill, 1.0)
+    test.assert_eq(x.holes[1].drill, 1.5)
+    test.assert_eq(x.holes[1].x, 7.0)
+    let off = read_of(board_text(fp("A:B",
+        "    (pad \"\" np_thru_hole circle (at 0 0) (size 3 3) (drill 3.2 (offset 0 0.5)) (layers \"*.Cu\"))\n")))
+    test.assert_eq(off.holes[0].drill, 3.2)
+    test.assert_eq(off.holes[0].pad, 3.0)
+
+@test
+fn test_a_drill_with_no_number_is_refused()
+    let text = board_text(fp("A:B", "    (pad \"\" np_thru_hole circle (at 0 0) (size 3 3) (drill) (layers \"*.Cu\"))\n"))
+    test.assert_eq(fault_of(text), "malformed 6:53")
+    let oval = board_text(fp("A:B",
+        "    (pad \"\" np_thru_hole oval (at 0 0) (size 3 3) (drill oval 1) (layers \"*.Cu\"))\n"))
+    test.assert_eq(fault_of(oval), "malformed 6:51")
+
+@test
+fn test_a_pad_without_a_drill_and_a_plated_pad_in_an_ordinary_footprint_are_no_holes()
+    let smd = read_of(board_text(fp("A:B",
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n    (pad \"2\" np_thru_hole circle (at 1 0) (size 1 1) (layers \"*.Cu\"))\n")))
+    test.assert_eq(list.len(smd.holes), 0)
+    let pth = read_of(board_text(fp("Connector_PinHeader:PinHeader_1x02",
+        "    (pad \"1\" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) (layers \"*.Cu\"))\n")))
+    test.assert_eq(list.len(pth.holes), 0)
+
+@test
+fn test_a_plated_mounting_hole_with_several_pads_gives_the_pad_of_the_largest_drill()
+    let body = "    (pad \"1\" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers \"*.Cu\"))\n    (pad \"1\" thru_hole circle (at 2.4 0) (size 0.8 0.8) (drill 0.4) (layers \"*.Cu\"))\n    (pad \"1\" thru_hole circle (at -2.4 0) (size 0.8 0.8) (drill 0.4) (layers \"*.Cu\"))\n"
+    let x = read_of(board_text(fp("MountingHole:MountingHole_3.2mm_M3_Pad_Via", body)))
+    test.assert_eq(list.len(x.holes), 1)
+    test.assert_eq(x.holes[0].drill, 3.2)
+    test.assert_eq(x.holes[0].kind, "pad")
+    test.assert_eq(x.holes[0].pad, 6.0)
+    test.assert_eq(x.holes[0].x, 5.0)
+    // A smaller pad that comes later does not displace it, and a larger one does.
+    let later = "    (pad \"1\" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers \"*.Cu\"))\n    (pad \"2\" thru_hole circle (at 0 0) (size 4 4) (drill 2) (layers \"*.Cu\"))\n"
+    let y = read_of(board_text(fp("MountingHole:MountingHole_2mm", later)))
+    test.assert_eq(y.holes[0].drill, 2.0)
+
+@test
+fn test_the_reference_of_a_footprint_owns_its_holes()
+    let body = "    (property \"Reference\" \"H9\" (at 0 0 0))\n    (pad \"\" np_thru_hole circle (at 0 0) (size 3 3) (drill 3) (layers \"*.Cu\"))\n"
+    let x = read_of(board_text(fp("MountingHole:MH", body)))
+    test.assert_eq(x.holes[0].owner, "H9")
+    test.assert_eq(x.holes[0].line, 7)
+
+// ── The model ───────────────────────────────────────────────────────
+
+@test
+fn test_a_model_gives_its_offset_scale_and_rotation_and_defaults_fill_the_gaps()
+    let full = "    (model \"a/b.step\"\n      (offset (xyz 1 2 3))\n      (scale (xyz 0.5 0.5 0.5))\n      (rotate (xyz 0 0 90))\n    )\n"
+    let p = only_part(board_text(fp("A:B", full)))
+    test.assert_eq(p.model, "a/b.step")
+    test.assert_eq(p.mox, 1.0)
+    test.assert_eq(p.moz, 3.0)
+    test.assert_eq(p.msx, 0.5)
+    test.assert_eq(p.mrz, 90.0)
+    let bare = only_part(board_text(fp("A:B", "    (model \"a/b.step\")\n")))
+    test.assert_eq(bare.mox, 0.0)
+    test.assert_eq(bare.msy, 1.0)
+    test.assert_eq(bare.mry, 0.0)
+    let none = only_part(board_text(fp("A:B", "")))
+    test.assert_eq(none.model, "")
+    test.assert_eq(none.msz, 1.0)
+
+@test
+fn test_a_model_vector_with_no_xyz_or_a_bad_number_is_refused()
+    let no_xyz = board_text(fp("A:B", "    (model \"a/b.step\" (offset 1 2 3))\n"))
+    test.assert_eq(message_of(no_xyz), "t.kicad_pcb:6:23: this form has no `(xyz x y z)`")
+    let bad = board_text(fp("A:B", "    (model \"a/b.step\" (scale (xyz 1 one 1)))\n"))
+    test.assert_eq(fault_of(bad), "malformed 6:37")
+    let short = board_text(fp("A:B", "    (model \"a/b.step\" (rotate (xyz 1 2)))\n"))
+    test.assert_eq(fault_of(short), "malformed 6:31")
+
+// ── Fields, kinds and heights ───────────────────────────────────────
+
+@test
+fn test_fields_are_found_without_regard_to_letter_case()
+    let body = "    (property \"Reference\" \"U4\" (at 0 0 0))\n    (property \"height\" \"2.5\" (at 0 0 0))\n    (property \"Housing\" \"yes\" (at 0 0 0))\n"
+    let p = only_part(board_text(fp("A:B", body)))
+    test.assert_eq(kpcbboard.field(p, "Height") ?? "", "2.5")
+    test.assert_eq(kpcbboard.field(p, "HOUSING") ?? "", "yes")
+    test.assert(kpcbboard.field(p, "Opening") == None)
+    test.assert_eq(kpcbboard.lookup_field(["a"], ["b"], "A") ?? "", "b")
+    test.assert(kpcbboard.lookup_field([], [], "A") == None)
+    let r = kpcbboard.court_rect(p)
+    test.assert_eq(r.x0, 5.0)
+
+@test
+fn test_the_height_field_wins_and_reads_with_or_without_a_unit()
+    let named = "A:R_0603_1608Metric"
+    let cases = [("9.5 mm", 9.5), ("9.5", 9.5), ("  2 MM ", 2.0), ("0", 0.0)]
+    for c in cases
+        let body = "    (property \"Height\" \"${c.0}\" (at 0 0 0))\n"
+        let p = only_part(board_text(fp(named, body)))
+        test.assert_eq(p.height, c.1)
+        test.assert_eq(p.height_source, "field")
+
+@test
+fn test_a_height_field_that_is_not_a_number_falls_back_to_the_table_and_then_to_the_model_name()
+    let word = "    (property \"Height\" \"tall\" (at 0 0 0))\n"
+    let p = only_part(board_text(fp("A:R_0603_1608Metric", word)))
+    test.assert_eq(p.height_source, "table:r_0603")
+    test.assert_eq(p.height, 0.45)
+    let model = "    (model \"\${KICAD8_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0805_2012Metric.step\")\n"
+    let m = only_part(board_text(fp("Custom:Thing", model)))
+    test.assert_eq(m.height_source, "table:c_0805")
+    test.assert_eq(m.height, 1.25)
+    let unknown = only_part(board_text(fp("Custom:Thing", "    (model \"x/y.step\")\n")))
+    test.assert_eq(unknown.height_source, "none")
+    test.assert_eq(unknown.height, 0.0)
+
+@test
+fn test_the_opening_field_names_the_kind_and_none_means_other()
+    let cases = [("connector", "connector"),
+        ("LED", "led"),
+        (" button ", "button"),
+        ("module", "module"),
+        ("none", "other"),
+        ("window", "other")]
+    for c in cases
+        let body = "    (property \"Opening\" \"${c.0}\" (at 0 0 0))\n"
+        test.assert_eq(only_part(board_text(fp("Foo:Bar", body))).kind, c.1)
+
+@test
+fn test_without_an_opening_field_the_kind_is_guessed_from_the_reference_and_the_library()
+    let cases = [("J1", "Foo:Bar", "connector"), ("CN2", "Foo:Bar", "connector"), ("USB1", "Foo:Bar", "connector"),
+                 ("X3", "Audio:Jack_3.5mm", "connector"), ("U9", "Foo:USB_C_Thing", "connector"), ("P1", "Connector_PinHeader_2.54mm:PinHeader_1x02", "connector"),
+                 ("SW3", "Foo:Bar", "button"), ("S1", "Foo:Push_Button", "button"), ("S2", "Button_Switch_SMD:SW_X", "button"), ("S3", "Foo:Slide_Switch", "button"),
+                 ("LED1", "Foo:Bar", "led"), ("D5", "LED_SMD:LED_0603_1608Metric", "led"),
+                 ("U1", "RF_Module:ESP32-WROOM-32", "module"),
+                 ("H1", "MountingHole:MountingHole_3.2mm", "hole"),
+                 ("R5", "Resistor_SMD:R_0603", "other"), ("", "Foo:Bar", "other"), ("123", "Foo:Bar", "other")]
+    for c in cases
+        let body = "    (property \"Reference\" \"${c.0}\" (at 0 0 0))\n"
+        test.assert_eq(only_part(board_text(fp(c.1, body))).kind, c.2)
+
+@test
+fn test_a_footprint_on_the_back_and_with_both_property_and_fp_text_takes_the_first_reference()
+    let text = board_text("  (footprint \"A:B\" (layer \"B.Cu\") (at 5 5 0)\n    (property \"Reference\" \"R1\" (at 0 0 0))\n    (fp_text reference \"R2\" (at 0 0) (layer \"B.SilkS\"))\n    (fp_text user \"note\" (at 0 0) (layer \"B.SilkS\"))\n  )\n")
+    let p = only_part(text)
+    test.assert_eq(p.ref, "R1")
+    test.assert_eq(p.side, "B")
+    test.assert_eq(list.len(p.keys), 2)
+
+// ── The tables ──────────────────────────────────────────────────────
+
+@test
+fn test_every_row_of_the_height_table_has_a_height_and_both_lists_are_one_table()
+    test.assert_eq(list.len(kpcbheights.needles()), list.len(kpcbheights.heights()))
+    for h in kpcbheights.heights()
+        test.assert(h > 0.0)
+    for n in kpcbheights.needles()
+        test.assert_eq(n, str.lower(n))
+
+@test
+fn test_a_name_finds_the_first_row_it_contains_and_says_which()
+    test.assert_eq(kpcbheights.lookup("Resistor_SMD:R_0603_1608Metric") ?? 0.0, 0.45)
+    test.assert_eq(kpcbheights.matched("Resistor_SMD:R_0603_1608Metric"), "r_0603")
+    test.assert_eq(kpcbheights.lookup("Package_TO_SOT_SMD:SOT-223-3_TabPin2") ?? 0.0, 1.7)
+    test.assert_eq(kpcbheights.matched("SOT-223"), "sot-223")
+    test.assert(kpcbheights.lookup("Nothing:Known") == None)
+
+fn ascii_stl(zs: [Float]) -> Bytes
+    b("solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 ${zs[0]}\nvertex 1 0 ${zs[1]}\nvertex 0 1 ${zs[2]}\nendloop\nendfacet\nendsolid m\n")
+
+@test
+fn test_a_mesh_height_is_the_top_over_the_surface_for_the_front_and_the_bottom_under_it_for_the_back()
+    let front = kpcbheights.mesh_height(ascii_stl([1.5, 1.5, 2.1]), 1.5, "F") ?? -1.0
+    test.assert_approx(front, 0.6, 0.0000001)
+    let back = kpcbheights.mesh_height(ascii_stl([-0.8, -0.1, -0.1]), 1.5, "B") ?? -1.0
+    test.assert_approx(back, 0.8, 0.0000001)
+    let flat = kpcbheights.mesh_height(ascii_stl([1.0, 1.0, 1.0]), 1.5, "F") ?? -1.0
+    test.assert_eq(flat, 0.0)
+
+@test
+fn test_bytes_that_are_no_mesh_and_an_empty_mesh_have_no_height()
+    test.assert(kpcbheights.mesh_height(b("not a mesh"), 1.6, "F") == None)
+    test.assert(kpcbheights.mesh_height(b("solid e\nendsolid e\n"), 1.6, "F") == None)
+
+// ── The faults ──────────────────────────────────────────────────────
+
+@test
+fn test_every_fault_has_a_code_a_position_and_a_message()
+    let faults = [KpcbSyntax("f", 3, 4, "bad"), KpcbNotBoard("f", 1, 2), KpcbVersion("f", 5, 6, 7), KpcbMalformed("f", 8, 9, "what"),
+                  KpcbOpenOutline("f", 10, 11, 1.5, 2.5), KpcbNoOutline("f"), KpcbPanel("f", 12, 13), KpcbIsland("f", 14, 15)]
+    let codes = ["syntax", "not-board", "version", "malformed", "open-outline", "no-outline", "panel", "island"]
+    let lines = [3, 1, 5, 8, 10, 0, 12, 14]
+    let cols = [4, 2, 6, 9, 11, 0, 13, 15]
+    let messages = ["f:3:4: bad", "f:1:2: the file is not a kicad_pcb board", "f:5:6: board file version 7 is not one this reader knows", "f:8:9: what",
+                    "f:10:11: the Edge.Cuts outline is open: nothing continues it at (1.5, 2.5)", "f: the board has no Edge.Cuts outline",
+                    "f:12:13: a second outline lies outside the first: a panel of several boards is not read", "f:14:15: an outline lies inside a cut-out: islands are not read"]
+    for i in 0..8
+        test.assert_eq(kpcberr.code_of(faults[i]), codes[i])
+        test.assert_eq(kpcberr.line_of(faults[i]), lines[i])
+        test.assert_eq(kpcberr.col_of(faults[i]), cols[i])
+        test.assert_eq(faults[i].message(), messages[i])
+
+@test
+fn test_the_queries_of_a_board_find_parts_by_reference_kind_and_side()
+    let text = board_text(fp("A:B", "    (property \"Reference\" \"J7\" (at 0 0 0))\n"))
+    let x = read_of(text)
+    test.assert(kpcbboard.part(x, "J7") != None)
+    test.assert(kpcbboard.part(x, "J8") == None)
+    test.assert_eq(list.len(kpcbboard.connectors(x)), 1)
+    test.assert_eq(list.len(kpcbboard.of_kind(x, "led")), 0)
+    test.assert_eq(list.len(kpcbboard.on_side(x, "F")), 1)
+    test.assert_eq(list.len(kpcbboard.on_side(x, "B")), 0)
+    test.assert_eq(kpcbboard.tallest(x, "F"), 0.0)
+
+@test
+fn test_the_outline_is_the_largest_ring_wherever_the_file_lists_it()
+    let text = "(kicad_pcb (version 20241229)\n  (gr_rect (start 2 2) (end 4 4) (layer \"Edge.Cuts\"))\n  (gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\")))"
+    let x = read_of(text)
+    test.assert_eq(x.file, "t.kicad_pcb")
+    test.assert_eq(x.area, 200.0)
+    test.assert_eq(list.len(x.cutouts), 1)
+
+@test
+fn test_a_footprint_with_no_layer_form_is_on_the_front()
+    let text = board_text("  (footprint \"A:B\" (at 5 5))\n")
+    test.assert_eq(only_part(text).side, "F")
+
+@test
+fn test_a_hole_pad_with_no_position_or_size_sits_at_the_footprint_origin_with_no_copper()
+    let x = read_of(board_text(fp("A:B", "    (pad \"\" np_thru_hole circle (drill 3) (layers \"*.Cu\"))\n")))
+    test.assert_eq(list.len(x.holes), 1)
+    test.assert_eq(x.holes[0].x, 5.0)
+    test.assert_eq(x.holes[0].y, 5.0)
+    test.assert_eq(x.holes[0].pad, 0.0)
+    let square = read_of(board_text(fp("A:B", "    (pad \"\" np_thru_hole circle (at 1 0) (size 3) (drill 3) (layers \"*.Cu\"))\n")))
+    test.assert_eq(square.holes[0].pad, 3.0)

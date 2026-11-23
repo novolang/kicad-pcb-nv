@@ -1,0 +1,121 @@
+// kpcbheights — nominal heights of common packages, as data.
+//
+// A board file holds no component height.  When a footprint carries no
+// `Height` field, the reader looks the footprint's library name and its
+// 3D model's file name up in this table.  The numbers are NOMINAL: the
+// height above the board surface of the 3D model that the KiCad 10
+// library ships for a representative footprint of the package, measured
+// from the STL that `kicad-cli pcb export stl` writes for that model and
+// rounded to 0.05 mm.  A part of the same package from another maker can
+// be taller or shorter by a few tenths of a millimetre, and a part with
+// a different body (a taller LED, a connector with a latch) can differ
+// by millimetres.  A `Height` field always wins over the table.  A
+// housing that must clear a part by a measured margin takes the height
+// from the part's datasheet and writes it into the field.
+//
+// A height can also be read from a mesh: `kicad-cli pcb export stl
+// --no-board-body --component-filter REF` writes the 3D model of one
+// footprint, and `mesh_height` measures how far it stands off the board.
+//
+// A row is a lower-case fragment of a name and a height in millimetres.
+// The first row whose fragment the lower-cased name contains answers, so
+// a specific fragment stands before a general one.  The reader's
+// `height_source` for a table height is `table:` and the fragment.
+
+use std.bytes
+use stlmesh
+use stlread
+
+// The names a row of the table matches, in the order they are tried.
+pub fn needles() -> [Str] []
+    ["r_0201", "r_0402", "r_0603", "r_0805", "r_1206",
+     "c_0201", "c_0402", "c_0603", "c_0805", "c_1206",
+     "led_0603", "led_0805", "led_1206", "led_d3.0mm", "led_d5.0mm",
+     "sot-23", "sot-223", "sot-89", "sot-363",
+     "soic-", "tssop-", "msop-", "ssop-",
+     "qfn-", "dfn-", "lqfp-", "tqfp-",
+     "usb_c", "usb_micro", "usb_mini", "usb_a",
+     "pinheader", "pinsocket",
+     "jst_ph", "jst_sh", "jst_xh", "jst_gh",
+     "sw_push_6mm", "sw_spst_b3u", "ck_kmr2",
+     "esp32-wroom", "esp32-c3-wroom", "esp32-s3-wroom", "mdbt50",
+     "crystal_smd_3225", "crystal_smd_2016",
+     "batteryholder_keystone_3034",
+     "audiojack3", "barreljack", "buzzer"]
+
+// The nominal heights, in millimetres, of the rows of `needles`.
+pub fn heights() -> [Float] []
+    [0.25, 0.35, 0.45, 0.45, 0.55,
+     0.3, 0.5, 0.8, 1.25, 1.6,
+     1.1, 1.1, 1.1, 8.3, 11.6,
+     1.2, 1.7, 1.5, 1.1,
+     1.75, 1.0, 1.1, 1.75,
+     0.85, 0.75, 1.5, 1.1,
+     3.3, 2.7, 4.0, 7.7,
+     8.55, 8.5,
+     6.0, 4.3, 7.0, 4.2,
+     4.3, 1.6, 1.9,
+     3.1, 3.2, 3.1, 2.05,
+     0.65, 0.95,
+     4.0,
+     5.5, 10.7, 9.5]
+
+// The nominal height of a part whose footprint or model name is `name`,
+// or `None` when no row matches.
+//
+// ```novo
+// use kpcbheights
+//
+// fn main() [io]
+//     println("${kpcbheights.lookup("Resistor_SMD:R_0603_1608Metric") ?? 0.0}")   // 0.45
+// ```
+pub fn lookup(name: Str) -> ?Float []
+    let low = str.lower(name)
+    let ns = needles()
+    let hs = heights()
+    var found: ?Float = None
+    for i in 0..list.len(ns)
+        if found == None and str.contains(low, ns[i])
+            found = Some(hs[i])
+    found
+
+// The row's fragment that matched `name`, or the empty string.  The
+// reader records it as the source of a height, so a report says which
+// row a number came from.
+pub fn matched(name: Str) -> Str []
+    let low = str.lower(name)
+    var out = ""
+    for n in needles()
+        if out == "" and str.contains(low, n)
+            out = n
+    out
+
+// The height of a part measured from the STL of its 3D model, in
+// millimetres, or `None` when the bytes are not a readable STL or the
+// mesh is empty.
+//
+// `kicad-cli` writes the board's front surface at `thickness` and its
+// back surface at zero, so a front-side part stands off by its highest
+// point minus `thickness` and a back-side part ("B") by zero minus its
+// lowest point.  A height below zero answers zero: the part is flat.
+//
+// ```novo
+// use std.bytes
+// use kpcbheights
+//
+// fn main() [io]
+//     let stl = bytes.from_str("solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 1.5\nvertex 1 0 1.5\nvertex 0 1 2\nendloop\nendfacet\nendsolid m\n")
+//     println("${kpcbheights.mesh_height(stl, 1.5, "F") ?? -1.0}")   // 0.5
+// ```
+pub fn mesh_height(stl: Bytes, thickness: Float, side: Str) -> ?Float []
+    match stlread.read(stl)
+        Err(_) => None
+        Ok(m)  =>
+            if stlmesh.count(m) == 0
+                return None
+            let b = stlmesh.bounds(m)
+            let h = if side == "B"
+                0.0 - b.min_z
+            else
+                b.max_z - thickness
+            Some(math.max(h, 0.0))

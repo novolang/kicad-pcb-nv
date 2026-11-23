@@ -1,0 +1,240 @@
+// kpcb_geom_tests — the plane geometry: rotation in KiCad's sense,
+// areas, distances, and the flattening of arcs, circles and curves to a
+// stated tolerance.
+
+use std.test
+use kpcbgeom
+
+fn p(x: Float, y: Float) -> Pt
+    kpcbgeom.pt(x, y)
+
+// The largest distance from a point of `pts` to the circle of radius
+// `r` about `c`.
+fn radial_error(pts: [Pt], c: Pt, r: Float) -> Float
+    var worst = 0.0
+    for q in pts
+        worst = math.max(worst, math.abs(kpcbgeom.dist(q, c) - r))
+    worst
+
+// The largest sagitta of the chords of `pts`: how far the middle of a
+// chord lies inside the circle of radius `r` about `c`.
+fn worst_sagitta(pts: [Pt], c: Pt, r: Float) -> Float
+    var worst = 0.0
+    for i in 1..list.len(pts)
+        let a = pts[i - 1]
+        let b = pts[i]
+        let mid = p((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+        worst = math.max(worst, r - kpcbgeom.dist(mid, c))
+    worst
+
+@test
+fn test_sin_and_cos_are_exact_on_quarter_turns()
+    test.assert_eq(kpcbgeom.sin_deg(0.0), 0.0)
+    test.assert_eq(kpcbgeom.sin_deg(90.0), 1.0)
+    test.assert_eq(kpcbgeom.sin_deg(180.0), 0.0)
+    test.assert_eq(kpcbgeom.sin_deg(270.0), -1.0)
+    test.assert_eq(kpcbgeom.sin_deg(-90.0), -1.0)
+    test.assert_eq(kpcbgeom.sin_deg(450.0), 1.0)
+    test.assert_eq(kpcbgeom.cos_deg(0.0), 1.0)
+    test.assert_eq(kpcbgeom.cos_deg(90.0), 0.0)
+    test.assert_eq(kpcbgeom.cos_deg(180.0), -1.0)
+    test.assert_eq(kpcbgeom.cos_deg(270.0), 0.0)
+    test.assert_eq(kpcbgeom.cos_deg(-180.0), -1.0)
+
+@test
+fn test_sin_and_cos_between_quarter_turns_are_the_library_values()
+    test.assert_approx(kpcbgeom.sin_deg(30.0), 0.5, 0.0000000001)
+    test.assert_approx(kpcbgeom.cos_deg(60.0), 0.5, 0.0000000001)
+    test.assert_approx(kpcbgeom.sin_deg(-30.0), -0.5, 0.0000000001)
+
+@test
+fn test_a_footprint_turns_counter_clockwise_as_seen_on_the_screen()
+    // The local point (4, 1) of a footprint at (110, 110).  KiCad 10
+    // agrees: its DRC reports a courtyard overlap only when the box is
+    // placed where these numbers say it is.
+    let at = p(110.0, 110.0)
+    let r0 = kpcbgeom.rotate_local(4.0, 1.0, at, 0.0)
+    let r90 = kpcbgeom.rotate_local(4.0, 1.0, at, 90.0)
+    let r180 = kpcbgeom.rotate_local(4.0, 1.0, at, 180.0)
+    let r270 = kpcbgeom.rotate_local(4.0, 1.0, at, 270.0)
+    test.assert_eq(r0.x, 114.0)
+    test.assert_eq(r0.y, 111.0)
+    test.assert_eq(r90.x, 111.0)
+    test.assert_eq(r90.y, 106.0)
+    test.assert_eq(r180.x, 106.0)
+    test.assert_eq(r180.y, 109.0)
+    test.assert_eq(r270.x, 109.0)
+    test.assert_eq(r270.y, 114.0)
+
+@test
+fn test_signed_area_follows_the_winding_and_reversal_flips_it()
+    let sq = [p(0.0, 0.0), p(4.0, 0.0), p(4.0, 3.0), p(0.0, 3.0)]
+    test.assert_eq(kpcbgeom.signed_area(sq), 12.0)
+    let back = kpcbgeom.reversed(sq)
+    test.assert_eq(kpcbgeom.signed_area(back), -12.0)
+    test.assert_eq(back[0].x, 0.0)
+    test.assert_eq(back[0].y, 3.0)
+    test.assert_eq(kpcbgeom.signed_area([]), 0.0)
+
+@test
+fn test_bounds_of_points_and_of_nothing()
+    let b = kpcbgeom.bounds([p(3.0, -1.0), p(-2.0, 5.0), p(0.0, 0.0)])
+    test.assert_eq(b.x0, -2.0)
+    test.assert_eq(b.y0, -1.0)
+    test.assert_eq(b.x1, 3.0)
+    test.assert_eq(b.y1, 5.0)
+    let z = kpcbgeom.bounds([])
+    test.assert_eq(z.x1 - z.x0 + z.y1 - z.y0, 0.0)
+    let r = kpcbgeom.rect(5.0, 1.0, 2.0, 4.0)
+    test.assert_eq(r.x0, 2.0)
+    test.assert_eq(r.y0, 1.0)
+    test.assert_eq(r.x1, 5.0)
+    test.assert_eq(r.y1, 4.0)
+
+@test
+fn test_inside_and_boundary_distance_on_a_notched_polygon()
+    // An L shape: the notch is the square from (2, 2) to (4, 4).
+    let l = [p(0.0, 0.0), p(4.0, 0.0), p(4.0, 2.0), p(2.0, 2.0), p(2.0, 4.0), p(0.0, 4.0)]
+    test.assert(kpcbgeom.inside(l, p(1.0, 1.0)))
+    test.assert(kpcbgeom.inside(l, p(3.0, 1.0)))
+    test.assert(kpcbgeom.inside(l, p(1.0, 3.0)))
+    test.assert(not kpcbgeom.inside(l, p(3.0, 3.0)))
+    test.assert(not kpcbgeom.inside(l, p(-1.0, 1.0)))
+    test.assert_eq(kpcbgeom.boundary_dist(l, p(1.0, 1.0)), 1.0)
+    test.assert_eq(kpcbgeom.boundary_dist(l, p(3.0, 3.0)), 1.0)
+    test.assert_eq(kpcbgeom.boundary_dist(l, p(-3.0, 0.0)), 3.0)
+
+@test
+fn test_segment_distance_to_a_point_and_to_a_point_segment()
+    test.assert_eq(kpcbgeom.seg_dist(p(2.0, 3.0), p(0.0, 0.0), p(4.0, 0.0)), 3.0)
+    test.assert_eq(kpcbgeom.seg_dist(p(7.0, 0.0), p(0.0, 0.0), p(4.0, 0.0)), 3.0)
+    test.assert_eq(kpcbgeom.seg_dist(p(-3.0, 4.0), p(0.0, 0.0), p(4.0, 0.0)), 5.0)
+    test.assert_eq(kpcbgeom.seg_dist(p(3.0, 4.0), p(0.0, 0.0), p(0.0, 0.0)), 5.0)
+
+@test
+fn test_rectangle_distance_is_zero_inside_and_euclidean_outside()
+    let r = kpcbgeom.rect(0.0, 0.0, 4.0, 2.0)
+    test.assert_eq(kpcbgeom.rect_dist(r, p(1.0, 1.0)), 0.0)
+    test.assert_eq(kpcbgeom.rect_dist(r, p(6.0, 1.0)), 2.0)
+    test.assert_eq(kpcbgeom.rect_dist(r, p(-3.0, -4.0)), 5.0)
+    test.assert_eq(kpcbgeom.rect_dist(r, p(2.0, 5.0)), 3.0)
+
+@test
+fn test_a_segment_meets_a_rectangle_through_a_side_a_corner_or_not_at_all()
+    let r = kpcbgeom.rect(0.0, 0.0, 4.0, 2.0)
+    // through two sides
+    test.assert(kpcbgeom.seg_hits_rect(p(-1.0, 1.0), p(5.0, 1.0), r))
+    // ends inside
+    test.assert(kpcbgeom.seg_hits_rect(p(1.0, 1.0), p(2.0, 1.5), r))
+    // touches a corner
+    test.assert(kpcbgeom.seg_hits_rect(p(4.0, 2.0), p(6.0, 4.0), r))
+    // parallel to a side and outside it
+    test.assert(not kpcbgeom.seg_hits_rect(p(-1.0, 3.0), p(5.0, 3.0), r))
+    test.assert(not kpcbgeom.seg_hits_rect(p(5.0, -1.0), p(5.0, 4.0), r))
+    // passes the corner on the outside
+    test.assert(not kpcbgeom.seg_hits_rect(p(5.0, 0.0), p(3.0, 5.0), r))
+
+@test
+fn test_segment_to_rectangle_distance()
+    let r = kpcbgeom.rect(0.0, 0.0, 4.0, 2.0)
+    test.assert_eq(kpcbgeom.seg_rect_dist(p(-1.0, 1.0), p(5.0, 1.0), r), 0.0)
+    test.assert_eq(kpcbgeom.seg_rect_dist(p(-1.0, 5.0), p(5.0, 5.0), r), 3.0)
+    test.assert_eq(kpcbgeom.seg_rect_dist(p(6.0, 0.0), p(6.0, 9.0), r), 2.0)
+    // the nearest point of the segment is its middle
+    test.assert_eq(kpcbgeom.seg_rect_dist(p(0.0, 4.0), p(4.0, 4.0), r), 2.0)
+    // the nearest point is a corner of the rectangle
+    test.assert_approx(kpcbgeom.seg_rect_dist(p(6.0, 2.0), p(8.0, 0.0), r), 2.0, 0.0000001)
+
+@test
+fn test_a_counter_clockwise_arc_stays_on_its_circle_within_the_tolerance()
+    // A quarter turn about (10, 10) of radius 5, from the right to the top
+    // of the screen: that is counter-clockwise on the screen and the sweep
+    // is negative in the board frame.
+    let c = p(10.0, 10.0)
+    let a = p(15.0, 10.0)
+    let m = p(10.0 + 5.0 * math.cos(-math.pi() / 4.0), 10.0 + 5.0 * math.sin(-math.pi() / 4.0))
+    let b = p(10.0, 5.0)
+    let pts = kpcbgeom.flatten_arc(a, m, b, 0.01)
+    test.assert_eq(pts[0].x, 15.0)
+    test.assert_eq(pts[list.len(pts) - 1].y, 5.0)
+    test.assert(list.len(pts) > 8)
+    test.assert(radial_error(pts, c, 5.0) < 0.000001)
+    test.assert(worst_sagitta(pts, c, 5.0) <= 0.01)
+
+@test
+fn test_a_clockwise_arc_takes_the_long_way_when_its_middle_says_so()
+    // The same ends, with the middle on the far side: three quarters of
+    // the circle, from the right through the bottom and left to the top.
+    let c = p(10.0, 10.0)
+    let a = p(15.0, 10.0)
+    let m = p(5.0, 10.0)
+    let b = p(10.0, 5.0)
+    let pts = kpcbgeom.flatten_arc(a, m, b, 0.01)
+    test.assert(radial_error(pts, c, 5.0) < 0.000001)
+    test.assert(worst_sagitta(pts, c, 5.0) <= 0.01)
+    // Three quarters of a circle of radius 5 is 23.56 mm of arc.
+    var len = 0.0
+    for i in 1..list.len(pts)
+        len += kpcbgeom.dist(pts[i - 1], pts[i])
+    test.assert_approx(len, 23.5619449, 0.03)
+
+@test
+fn test_collinear_arc_points_answer_the_two_ends()
+    let pts = kpcbgeom.flatten_arc(p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0), 0.01)
+    test.assert_eq(list.len(pts), 2)
+    test.assert_eq(pts[1].x, 2.0)
+
+@test
+fn test_a_swept_arc_in_the_old_form_runs_clockwise_on_the_screen_for_a_positive_angle()
+    // Centre (130, 105), start (130, 100) above it, 90 degrees: it ends at
+    // (135, 105) to the right, as KiCad 10 reads the same file.
+    let pts = kpcbgeom.flatten_sweep(p(130.0, 105.0), p(130.0, 100.0), 90.0, 0.01)
+    let last = pts[list.len(pts) - 1]
+    test.assert_approx(last.x, 135.0, 0.000001)
+    test.assert_approx(last.y, 105.0, 0.000001)
+    test.assert(radial_error(pts, p(130.0, 105.0), 5.0) < 0.000001)
+    let back = kpcbgeom.flatten_sweep(p(130.0, 105.0), p(130.0, 100.0), -90.0, 0.01)
+    test.assert_approx(back[list.len(back) - 1].x, 125.0, 0.000001)
+
+@test
+fn test_a_circle_is_an_inscribed_polygon_within_the_tolerance()
+    let c = p(0.0, 0.0)
+    let pts = kpcbgeom.flatten_circle(c, p(2.5, 0.0), 0.01)
+    test.assert_eq(pts[0].x, 2.5)
+    test.assert_eq(list.len(pts), 36)
+    test.assert(radial_error(pts, c, 2.5) < 0.000001)
+    let area = kpcbgeom.signed_area(pts)
+    test.assert(area < math.pi() * 6.25)
+    test.assert(area > math.pi() * 6.25 * 0.99)
+
+@test
+fn test_a_tiny_circle_still_has_eight_corners_and_a_radius_below_the_tolerance_a_quarter_turn_step()
+    let pts = kpcbgeom.flatten_circle(p(0.0, 0.0), p(0.005, 0.0), 0.01)
+    test.assert_eq(list.len(pts), 8)
+
+@test
+fn test_a_bezier_keeps_its_ends_and_a_straight_one_stays_straight()
+    let curve = kpcbgeom.flatten_bezier(p(0.0, 0.0), p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0), 0.01)
+    test.assert_eq(curve[0].x, 0.0)
+    test.assert_eq(curve[list.len(curve) - 1].x, 10.0)
+    test.assert(list.len(curve) > 10)
+    // The curve peaks at 7.5 on its axis of symmetry.
+    var top = 0.0
+    for q in curve
+        top = math.max(top, q.y)
+    test.assert_approx(top, 7.5, 0.01)
+    let flat = kpcbgeom.flatten_bezier(p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0), 0.01)
+    test.assert_eq(list.len(flat), 2)
+
+@test
+fn test_an_arc_that_crosses_the_negative_x_axis_the_clockwise_way_is_short()
+    // Centre (0, 0), radius 5, from angle -3 rad through pi to +3 rad: the
+    // angles fall through the cut of atan2, and the arc is 0.28 rad long.
+    let a = p(5.0 * math.cos(-3.0), 5.0 * math.sin(-3.0))
+    let b = p(5.0 * math.cos(3.0), 5.0 * math.sin(3.0))
+    let pts = kpcbgeom.flatten_arc(a, p(-5.0, 0.0), b, 0.01)
+    test.assert(radial_error(pts, p(0.0, 0.0), 5.0) < 0.000001)
+    var len = 0.0
+    for i in 1..list.len(pts)
+        len += kpcbgeom.dist(pts[i - 1], pts[i])
+    test.assert_approx(len, 5.0 * (2.0 * math.pi() - 6.0), 0.001)

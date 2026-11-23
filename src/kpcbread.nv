@@ -1,0 +1,678 @@
+// kpcbread — a KiCad board file read into a `Board`.
+//
+// The reader takes the bytes of a `.kicad_pcb` file and the name to
+// print in a diagnostic.  It reads the forms of KiCad 5 to 9: a
+// footprint is a `footprint` or, in the oldest files, a `module`; its
+// reference and value are `property` forms, or `fp_text` forms in files
+// before KiCad 7; an arc is three points (`start`, `mid`, `end`) or, in
+// files before KiCad 7, a centre, a start point and an angle; the 3D
+// model's offset is `offset`, or `at` before KiCad 7.
+//
+// What the reader takes from a board is listed at `kpcbboard.Board`.
+// What it does not read is left out on purpose: tracks, vias, zones,
+// text, silkscreen and fabrication layers, the nets, a pad's shape, and
+// the 3D models themselves.
+
+use std.bytes
+use sexprerr
+use sexprtree
+use kpcberr
+use kpcbgeom
+use kpcbheights
+use kpcboutline
+use kpcbboard
+
+// The oldest header version read: KiCad 5.0.
+pub const VERSION_MIN = 20171130
+
+// The newest header version read: past KiCad 9.
+pub const VERSION_MAX = 20260630
+
+// How a board is read.
+//
+// `arc_tol` is the greatest distance, in millimetres, between a
+// flattened arc, circle or curve and the true one.  `join_tol` is the
+// distance within which two Edge.Cuts endpoints are one point.
+// `edge_tol` is the distance from a courtyard to an outline edge within
+// which the part counts as at that edge.  `hole_max` is the largest
+// diameter of an Edge.Cuts circle that counts as a mounting hole.
+pub struct ReadOptions
+    var arc_tol: Float
+    var join_tol: Float
+    var edge_tol: Float
+    var hole_max: Float
+
+// The defaults: 0.01 mm of arc tolerance, 0.01 mm of join tolerance,
+// 0.5 mm of edge tolerance and 6 mm of hole limit.
+pub fn options() -> ReadOptions []
+    ReadOptions { arc_tol: 0.01, join_tol: 0.01, edge_tol: 0.5, hole_max: 6.0 }
+
+// A footprint's placement: where its origin lies and how it is turned.
+struct Tf
+    at: Pt
+    rot: Float
+
+// The Edge side a part faces, and the segment it is nearest.
+struct Near
+    side: Str
+    seg: Int
+    gap: Float
+
+// A height in millimetres and where the number came from.
+struct Height
+    mm: Float
+    source: Str
+
+// ── Numbers and points ──────────────────────────────────────────────
+
+// The malformed-form fault for node `n`.
+fn bad(t: SexprTree, n: Int, file: Str, what: Str) -> KpcbFault
+    KpcbMalformed(file, sexprtree.line_of(t, n), sexprtree.col_of(t, n), what)
+
+// The number that is child `i` of list `n`.
+fn num_at(t: SexprTree, n: Int, i: Int, file: Str) -> Result<Float, KpcbFault>
+    let c = sexprtree.nth(t, n, i)
+    if c < 0
+        return Err(bad(t, n, file, "a number is missing from this form"))
+    match sexprtree.as_float(t, c)
+        Some(v) => Ok(v)
+        None    => Err(bad(t, c, file, "expected a number"))
+
+// The number that is child `i` of list `n`, or `fallback` when the list
+// has no such child.
+fn num_or(t: SexprTree, n: Int, i: Int, fallback: Float, file: Str) -> Result<Float, KpcbFault>
+    if sexprtree.nth(t, n, i) < 0
+        Ok(fallback)
+    else
+        num_at(t, n, i, file)
+
+// The point `(head x y)` that list `n` holds.
+fn xy(t: SexprTree, n: Int, file: Str) -> Result<Pt, KpcbFault>
+    let x = num_at(t, n, 1, file)!
+    let y = num_at(t, n, 2, file)!
+    Ok(Pt { x: x, y: y })
+
+// The point of the child form of `parent` with the head `head`.
+fn xy_of(t: SexprTree, parent: Int, head: Str, file: Str) -> Result<Pt, KpcbFault>
+    let c = sexprtree.find(t, parent, head)
+    if c < 0
+        return Err(bad(t, parent, file, "this form has no `(${head} x y)`"))
+    xy(t, c, file)
+
+// The text of child `i` of list `n`, or the empty string.
+fn text_at(t: SexprTree, n: Int, i: Int) -> Str
+    let c = sexprtree.nth(t, n, i)
+    if c < 0
+        ""
+    else
+        sexprtree.text(t, c)
+
+// The layer a graphic or footprint is on, or the empty string.
+fn layer_of(t: SexprTree, n: Int) -> Str
+    let l = sexprtree.find(t, n, "layer")
+    if l < 0
+        ""
+    else
+        text_at(t, l, 1)
+
+// The placed form of a footprint-local point.
+fn place(tf: Tf, p: Pt) -> Pt
+    kpcbgeom.rotate_local(p.x, p.y, tf.at, tf.rot)
+
+// The placed form of every point.
+fn place_all(tf: Tf, pts: [Pt]) -> [Pt]
+    list.map(pts, p => place(tf, p))
+
+// The points of a `(pts (xy x y) ...)` form that is a child of `n`.
+fn pts_of(t: SexprTree, n: Int, file: Str) -> Result<[Pt], KpcbFault>
+    let c = sexprtree.find(t, n, "pts")
+    if c < 0
+        return Err(bad(t, n, file, "this form has no `(pts ...)`"))
+    var out: [Pt] = []
+    for q in sexprtree.find_all(t, c, "xy")
+        list.push(out, xy(t, q, file)!)
+    Ok(out)
+
+// ── Drawing primitives ──────────────────────────────────────────────
+
+// The primitive that graphic form `n` draws, placed by `tf`.  `kind` is
+// the head without its `gr_` or `fp_` prefix.
+fn prim_of(t: SexprTree, n: Int, kind: Str, file: Str, tol: Float,
+           tf: Tf) -> Result<Prim, KpcbFault>
+    let line = sexprtree.line_of(t, n)
+    let col = sexprtree.col_of(t, n)
+    match kind
+        "line"   =>
+            let a = xy_of(t, n, "start", file)!
+            let b = xy_of(t, n, "end", file)!
+            Ok(kpcboutline.open_prim([place(tf, a), place(tf, b)], line, col))
+        "rect"   =>
+            let a = xy_of(t, n, "start", file)!
+            let b = xy_of(t, n, "end", file)!
+            let corners = [a, Pt { x: b.x, y: a.y }, b, Pt { x: a.x, y: b.y }]
+            Ok(kpcboutline.closed_prim(place_all(tf, corners), line, col))
+        "circle" =>
+            let c = xy_of(t, n, "center", file)!
+            let e = xy_of(t, n, "end", file)!
+            Ok(kpcboutline.circle_prim(place_all(tf, kpcbgeom.flatten_circle(c, e, tol)),
+                place(tf, c),
+                kpcbgeom.dist(c, e),
+                line,
+                col))
+        "arc"    =>
+            let pts = arc_points_of(t, n, file, tol)!
+            Ok(kpcboutline.open_prim(place_all(tf, pts), line, col))
+        "poly"   =>
+            let pts = pts_of(t, n, file)!
+            if list.len(pts) < 3
+                return Err(bad(t, n, file, "a polygon needs at least three points"))
+            Ok(kpcboutline.closed_prim(place_all(tf, pts), line, col))
+        _        =>
+            // `graphic_kind` answers only the six kinds above, so the
+            // kind left over is `curve`.
+            let pts = pts_of(t, n, file)!
+            if list.len(pts) != 4
+                return Err(bad(t, n, file, "a curve needs four control points"))
+            Ok(kpcboutline.open_prim(place_all(tf, kpcbgeom.flatten_bezier(pts[0], pts[1], pts[2], pts[3], tol)), line, col))
+
+// The flattened points of an arc form, in the footprint-local frame:
+// three points for KiCad 7 and later, a centre, a start and an angle
+// before.
+fn arc_points_of(t: SexprTree, n: Int, file: Str, tol: Float) -> Result<[Pt], KpcbFault>
+    let a = xy_of(t, n, "start", file)!
+    let b = xy_of(t, n, "end", file)!
+    if sexprtree.find(t, n, "mid") >= 0
+        let m = xy_of(t, n, "mid", file)!
+        return Ok(kpcbgeom.flatten_arc(a, m, b, tol))
+    let ang = sexprtree.find(t, n, "angle")
+    if ang < 0
+        return Err(bad(t, n, file, "an arc needs a `mid` or an `angle`"))
+    let deg = num_at(t, ang, 1, file)!
+    Ok(kpcbgeom.flatten_sweep(a, b, deg, tol))
+
+// The kind of graphic a head names, `line`, `arc` and so on, or the
+// empty string for a head that is not a graphic.
+fn graphic_kind(head: Str) -> Str
+    let tail = if str.starts_with(head, "gr_") or str.starts_with(head, "fp_")
+        str.slice(head, 3, str.len(head))
+    else
+        ""
+    if tail == "line" or tail == "arc" or tail == "circle" or tail == "rect" or tail == "poly" or tail == "curve"
+        tail
+    else
+        ""
+
+// ── Footprints ──────────────────────────────────────────────────────
+
+// The diameter of the hole a pad drills, or zero.  An oval drill gives
+// its smaller diameter.
+fn drill_of(t: SexprTree, pad: Int, file: Str) -> Result<Float, KpcbFault>
+    let d = sexprtree.find(t, pad, "drill")
+    if d < 0
+        return Ok(0.0)
+    if text_at(t, d, 1) == "oval"
+        let w = num_at(t, d, 2, file)!
+        let h = num_at(t, d, 3, file)!
+        return Ok(math.min(w, h))
+    num_at(t, d, 1, file)
+
+// The three numbers of `(head (xyz a b c))` in form `n`, or `fallback`
+// three times when the form has none.
+fn vec3(t: SexprTree, n: Int, head: Str, fallback: Float, file: Str) -> Result<[Float], KpcbFault>
+    let h = sexprtree.find(t, n, head)
+    if h < 0
+        return Ok([fallback, fallback, fallback])
+    let v = sexprtree.find(t, h, "xyz")
+    if v < 0
+        return Err(bad(t, h, file, "this form has no `(xyz x y z)`"))
+    let a = num_at(t, v, 1, file)!
+    let b = num_at(t, v, 2, file)!
+    let c = num_at(t, v, 3, file)!
+    Ok([a, b, c])
+
+// The offset of a model: `offset` in KiCad 7 and later, `at` before.
+fn model_offset(t: SexprTree, m: Int, file: Str) -> Result<[Float], KpcbFault>
+    if sexprtree.find(t, m, "offset") >= 0
+        vec3(t, m, "offset", 0.0, file)
+    else
+        vec3(t, m, "at", 0.0, file)
+
+// The value of a millimetre field such as `3.2` or `3.2 mm`, or `None`.
+fn parse_mm(s: Str) -> ?Float
+    let low = str.trim(str.lower(s))
+    if str.ends_with(low, "mm")
+        str.to_float(str.trim(str.slice(low, 0, str.len(low) - 2)))
+    else
+        str.to_float(low)
+
+// The last path segment of a model file name.
+fn base_name(path: Str) -> Str
+    let parts = str.split(path, "/")
+    parts[list.len(parts) - 1]
+
+// The height of a part: the `Height` field, else the table row its
+// footprint name matches, else the table row its model's file name
+// matches, else unknown.
+fn height_of(h: ?Str, name: Str, model: Str) -> Height
+    let from_field = match h
+        Some(s) => parse_mm(s)
+        None    => None
+    match from_field
+        Some(v) => Height { mm: v, source: "field" }
+        None    => height_by_name(name, model)
+
+// The table lookup half of `height_of`.
+fn height_by_name(name: Str, model: Str) -> Height
+    match kpcbheights.lookup(name)
+        Some(v) => Height { mm: v, source: "table:${kpcbheights.matched(name)}" }
+        None    => height_by_model(model)
+
+// The table lookup on the model's file name.
+fn height_by_model(model: Str) -> Height
+    let base = base_name(model)
+    match kpcbheights.lookup(base)
+        Some(v) => Height { mm: v, source: "table:${kpcbheights.matched(base)}" }
+        None    => Height { mm: 0.0, source: "none" }
+
+// The leading letters of a reference: `J` of `J12`, `USB` of `USB1`.
+fn ref_prefix(ref: Str) -> Str
+    var n = 0
+    while n < str.len(ref) and str.byte_at_or(ref, n, 48) >= 'A' and str.byte_at_or(ref, n, 48) <= 'Z'
+        n += 1
+    str.slice(ref, 0, n)
+
+// The kind of a footprint: the `Opening` field when it names one,
+// otherwise a guess from the reference and the library name.
+fn kind_of(ref: Str, name: Str, opening: ?Str) -> Str
+    let given = str.lower(str.trim(opening ?? ""))
+    if given == "connector" or given == "led" or given == "button" or given == "module"
+        return given
+    if given == "none"
+        return "other"
+    let lib = str.lower(name)
+    let pre = ref_prefix(ref)
+    if str.contains(lib, "mountinghole")
+        "hole"
+    elif str.contains(lib, "led") or pre == "LED"
+        "led"
+    elif str.contains(lib, "sw_") or str.contains(lib, "button") or str.contains(lib, "switch") or pre == "SW"
+        "button"
+    elif str.starts_with(lib, "connector") or str.contains(lib, "usb_") or str.contains(lib, "jack") or pre == "J" or pre == "CN" or pre == "USB"
+        "connector"
+    elif str.contains(lib, "module")
+        "module"
+    else
+        "other"
+
+// The side of the board a layer name is on: "B" for `B.*`, else "F".
+fn side_of(layer: Str) -> Str
+    if str.starts_with(layer, "B.")
+        "B"
+    else
+        "F"
+
+// The board edge a rectangle crosses or touches.
+//
+// Every outline segment is measured against the rectangle.  The
+// nearest one that is within `tol` gives its outward normal, whose
+// dominant axis names the side.  The outline has a positive area, so
+// the outward normal of the edge `(dx, dy)` is `(dy, -dx)`.
+fn near_edge(outline: [Pt], court: Rect, tol: Float) -> Near
+    var best = -1
+    var gap = math.infinity()
+    for i in 0..list.len(outline)
+        let d = kpcbgeom.seg_rect_dist(outline[i], outline[(i + 1) % list.len(outline)], court)
+        if d < gap
+            gap = d
+            best = i
+    if best < 0 or gap > tol
+        return Near { side: "", seg: -1, gap: gap }
+    let a = outline[best]
+    let b = outline[(best + 1) % list.len(outline)]
+    let nx = b.y - a.y
+    let ny = a.x - b.x
+    let side = if math.abs(nx) >= math.abs(ny)
+        if nx > 0.0
+            "right"
+        else
+            "left"
+    else
+        if ny > 0.0
+            "bottom"
+        else
+            "top"
+    Near { side: side, seg: best, gap: gap }
+
+// The box of a footprint's courtyard and where the box came from.
+struct Court
+    box: Rect
+    source: Str
+
+// The courtyard box: the courtyard graphics when there are any, else the
+// pads, else the footprint's origin.
+fn court_of(court: [Pt], pad_pts: [Pt], tf: Tf) -> Court
+    if list.len(court) > 0
+        Court { box: kpcbgeom.bounds(court), source: "courtyard" }
+    elif list.len(pad_pts) > 0
+        Court { box: kpcbgeom.bounds(pad_pts), source: "pads" }
+    else
+        Court { box: Rect { x0: tf.at.x, y0: tf.at.y, x1: tf.at.x, y1: tf.at.y }, source: "point" }
+
+// The hole a pad drills, or `None` when the pad is not a mounting hole.
+//
+// A non-plated pad is a hole of its own.  A plated pad counts only in a
+// footprint whose library name holds `mountinghole`.
+fn pad_hole(t: SexprTree, p: Int, lib: Str, owner: Str, tf: Tf,
+            file: Str) -> Result<?Hole, KpcbFault>
+    let drill = drill_of(t, p, file)!
+    let ptype = text_at(t, p, 2)
+    let mounting = ptype == "np_thru_hole" or ptype == "thru_hole" and str.contains(lib, "mountinghole")
+    if drill <= 0.0 or not mounting
+        return Ok(None)
+    let pat = sexprtree.find(t, p, "at")
+    let px = if pat < 0
+        0.0
+    else
+        num_at(t, pat, 1, file)!
+    let py = if pat < 0
+        0.0
+    else
+        num_at(t, pat, 2, file)!
+    let sz = sexprtree.find(t, p, "size")
+    let sw = if sz < 0
+        0.0
+    else
+        num_at(t, sz, 1, file)!
+    let sh = if sz < 0
+        sw
+    else
+        num_or(t, sz, 2, sw, file)!
+    let center = place(tf, Pt { x: px, y: py })
+    let kind = if ptype == "np_thru_hole"
+        "np_pad"
+    else
+        "pad"
+    Ok(Some(Hole { x: center.x,
+        y: center.y,
+        drill: drill,
+        pad: math.max(sw, sh),
+        kind: kind,
+        owner: owner,
+        line: sexprtree.line_of(t, p),
+        col: sexprtree.col_of(t, p) }))
+
+// The corners of a pad's box, placed on the board.
+fn pad_corners(t: SexprTree, p: Int, tf: Tf, file: Str) -> Result<[Pt], KpcbFault>
+    let pat = sexprtree.find(t, p, "at")
+    let px = if pat < 0
+        0.0
+    else
+        num_at(t, pat, 1, file)!
+    let py = if pat < 0
+        0.0
+    else
+        num_at(t, pat, 2, file)!
+    let sz = sexprtree.find(t, p, "size")
+    let sw = if sz < 0
+        0.0
+    else
+        num_at(t, sz, 1, file)!
+    let sh = if sz < 0
+        sw
+    else
+        num_or(t, sz, 2, sw, file)!
+    Ok([place(tf, Pt { x: px - sw / 2.0, y: py - sh / 2.0 }),
+        place(tf, Pt { x: px + sw / 2.0, y: py - sh / 2.0 }),
+        place(tf, Pt { x: px + sw / 2.0, y: py + sh / 2.0 }),
+        place(tf, Pt { x: px - sw / 2.0, y: py + sh / 2.0 })])
+
+// What one footprint form contributed, appended to the caller's lists.
+//
+// `parts` gets the footprint without its edge fields, `holes` the
+// holes of its pads, and `prims` the Edge.Cuts primitives drawn inside
+// it.
+fn read_footprint(t: SexprTree, n: Int, file: Str, opts: ReadOptions, var parts: [Footprint],
+                  var holes: [Hole], var prims: [Prim]) -> Result<Int, KpcbFault>
+    let name = text_at(t, n, 1)
+    let at = sexprtree.find(t, n, "at")
+    if at < 0
+        return Err(bad(t, n, file, "this footprint has no `(at x y)`"))
+    let ox = num_at(t, at, 1, file)!
+    let oy = num_at(t, at, 2, file)!
+    let rot = num_or(t, at, 3, 0.0, file)!
+    let tf = Tf { at: Pt { x: ox, y: oy }, rot: rot }
+    var keys: [Str] = []
+    var vals: [Str] = []
+    for p in sexprtree.find_all(t, n, "property")
+        list.push(keys, text_at(t, p, 1))
+        list.push(vals, text_at(t, p, 2))
+    for p in sexprtree.find_all(t, n, "fp_text")
+        let which = text_at(t, p, 1)
+        if which == "reference" or which == "value"
+            list.push(keys, (if which == "reference" then "Reference" else "Value"))
+            list.push(vals, text_at(t, p, 2))
+    let ref = kpcbboard.lookup_field(keys, vals, "Reference") ?? ""
+    var court: [Pt] = []
+    for c in sexprtree.children(t, n)
+        let kind = graphic_kind(sexprtree.head(t, c))
+        if kind != ""
+            let lay = layer_of(t, c)
+            if str.ends_with(lay, ".CrtYd")
+                let pr = prim_of(t, c, kind, file, opts.arc_tol, tf)!
+                for q in pr.pts
+                    list.push(court, q)
+            elif lay == "Edge.Cuts"
+                list.push(prims, prim_of(t, c, kind, file, opts.arc_tol, tf)!)
+    var pad_pts: [Pt] = []
+    var best_pad: ?Hole = None
+    let lib = str.lower(name)
+    for p in sexprtree.find_all(t, n, "pad")
+        for q in pad_corners(t, p, tf, file)!
+            list.push(pad_pts, q)
+        match pad_hole(t, p, lib, ref, tf, file)!
+            Some(h) =>
+                if h.kind == "np_pad"
+                    list.push(holes, h)
+                else
+                    best_pad = larger_hole(best_pad, h)
+            None    => 0
+    if let Some(h) = best_pad
+        list.push(holes, h)
+    let m = sexprtree.find(t, n, "model")
+    var model = ""
+    var off: [Float] = [0.0, 0.0, 0.0]
+    var scale: [Float] = [1.0, 1.0, 1.0]
+    var rotv: [Float] = [0.0, 0.0, 0.0]
+    if m >= 0
+        model = text_at(t, m, 1)
+        off = model_offset(t, m, file)!
+        scale = vec3(t, m, "scale", 1.0, file)!
+        rotv = vec3(t, m, "rotate", 0.0, file)!
+    let hh = height_of(kpcbboard.lookup_field(keys, vals, "Height"), name, model)
+    let cb = court_of(court, pad_pts, tf)
+    list.push(parts, Footprint { ref: ref,
+        value: kpcbboard.lookup_field(keys, vals, "Value") ?? "",
+        name: name,
+        x: ox,
+        y: oy,
+        rot: rot,
+        side: side_of(layer_of(t, n)),
+        kind: kind_of(ref, name, kpcbboard.lookup_field(keys, vals, "Opening")),
+        cx0: cb.box.x0,
+        cy0: cb.box.y0,
+        cx1: cb.box.x1,
+        cy1: cb.box.y1,
+        court: cb.source,
+        model: model,
+        mox: off[0],
+        moy: off[1],
+        moz: off[2],
+        msx: scale[0],
+        msy: scale[1],
+        msz: scale[2],
+        mrx: rotv[0],
+        mry: rotv[1],
+        mrz: rotv[2],
+        height: hh.mm,
+        height_source: hh.source,
+        edge: "",
+        edge_seg: -1,
+        edge_gap: 0.0,
+        keys: keys,
+        vals: vals,
+        line: sexprtree.line_of(t, n),
+        col: sexprtree.col_of(t, n) })
+    Ok(0)
+
+// The larger-drilled of a candidate so far and a new one.
+fn larger_hole(best: ?Hole, h: Hole) -> ?Hole
+    match best
+        Some(b) => if h.drill > b.drill
+            Some(h)
+        else
+            Some(b)
+        None    => Some(h)
+
+// The footprint with its edge fields set.
+fn with_edge(p: Footprint, e: Near) -> Footprint
+    Footprint { ref: p.ref,
+        value: p.value,
+        name: p.name,
+        x: p.x,
+        y: p.y,
+        rot: p.rot,
+        side: p.side,
+        kind: p.kind,
+        cx0: p.cx0,
+        cy0: p.cy0,
+        cx1: p.cx1,
+        cy1: p.cy1,
+        court: p.court,
+        model: p.model,
+        mox: p.mox,
+        moy: p.moy,
+        moz: p.moz,
+        msx: p.msx,
+        msy: p.msy,
+        msz: p.msz,
+        mrx: p.mrx,
+        mry: p.mry,
+        mrz: p.mrz,
+        height: p.height,
+        height_source: p.height_source,
+        edge: e.side,
+        edge_seg: e.seg,
+        edge_gap: e.gap,
+        keys: p.keys,
+        vals: p.vals,
+        line: p.line,
+        col: p.col }
+
+// ── The board ───────────────────────────────────────────────────────
+
+// The board's thickness from its `general` form, 1.6 when it has none.
+fn thickness_of(t: SexprTree, file: Str) -> Result<Float, KpcbFault>
+    let g = sexprtree.find(t, 0, "general")
+    if g < 0
+        return Ok(1.6)
+    let th = sexprtree.find(t, g, "thickness")
+    if th < 0
+        return Ok(1.6)
+    num_at(t, th, 1, file)
+
+// Checks the header: the root form and the version.  Answers the version.
+fn header_of(t: SexprTree, file: Str) -> Result<Int, KpcbFault>
+    if sexprtree.head(t, 0) != "kicad_pcb"
+        return Err(KpcbNotBoard(file, sexprtree.line_of(t, 0), sexprtree.col_of(t, 0)))
+    let v = sexprtree.find(t, 0, "version")
+    if v < 0
+        return Err(bad(t, 0, file, "the board has no `(version N)`"))
+    let num = sexprtree.nth(t, v, 1)
+    let version = if num < 0
+        0
+    else
+        sexprtree.as_int(t, num) ?? 0
+    if version < VERSION_MIN or version > VERSION_MAX
+        return Err(KpcbVersion(file, sexprtree.line_of(t, v), sexprtree.col_of(t, v), version))
+    Ok(version)
+
+// The holes the Edge.Cuts circles of the outline make.
+fn edge_holes(cuts: [Loop], hole_max: Float) -> [Hole]
+    var out: [Hole] = []
+    for l in cuts
+        if l.circle and 2.0 * l.r <= hole_max
+            list.push(out, Hole { x: l.cx,
+                y: l.cy,
+                drill: 2.0 * l.r,
+                pad: 0.0,
+                kind: "edge",
+                owner: "",
+                line: l.line,
+                col: l.col })
+    out
+
+// The board a parsed tree holds.
+fn board_of(t: SexprTree, file: Str, opts: ReadOptions) -> Result<Board, KpcbFault>
+    let version = header_of(t, file)!
+    let thickness = thickness_of(t, file)!
+    let ident = Tf { at: Pt { x: 0.0, y: 0.0 }, rot: 0.0 }
+    var prims: [Prim] = []
+    var parts: [Footprint] = []
+    var holes: [Hole] = []
+    for c in sexprtree.children(t, 0)
+        let h = sexprtree.head(t, c)
+        if h == "footprint" or h == "module"
+            let k = read_footprint(t, c, file, opts, var parts, var holes, var prims)!
+        else
+            let kind = graphic_kind(h)
+            if kind != "" and layer_of(t, c) == "Edge.Cuts"
+                list.push(prims, prim_of(t, c, kind, file, opts.arc_tol, ident)!)
+    let loops = kpcboutline.join(file, prims, opts.join_tol)!
+    let ol = kpcboutline.classify(file, loops)!
+    var placed: [Footprint] = []
+    for p in parts
+        let near = if p.kind == "hole"
+            Near { side: "", seg: -1, gap: 0.0 }
+        else
+            near_edge(ol.outer.pts, Rect { x0: p.cx0, y0: p.cy0, x1: p.cx1, y1: p.cy1 }, opts.edge_tol)
+        list.push(placed, with_edge(p, near))
+    for e in edge_holes(ol.cuts, opts.hole_max)
+        list.push(holes, e)
+    Ok(Board { file: file,
+        version: version,
+        thickness: thickness,
+        outline: ol.outer.pts,
+        cutouts: ol.cuts,
+        area: ol.outer.area,
+        box: kpcbgeom.bounds(ol.outer.pts),
+        holes: holes,
+        parts: placed })
+
+// Reads the board file `src`, named `file` in every diagnostic, with the
+// default options.
+//
+// ```novo
+// use std.bytes
+// use kpcbread
+// use kpcberr
+//
+// fn main() [io]
+//     match kpcbread.read(bytes.from_str("(footprint)"), "a.kicad_pcb")
+//         Err(e) => println(e.message())   // a.kicad_pcb:1:1: the file is not a kicad_pcb board
+//         Ok(b)  => println("${b.area}")
+// ```
+pub fn read(src: Bytes, file: Str) -> Result<Board, KpcbFault> []
+    read_with(src, file, options())
+
+// `read` with the options chosen by the caller.
+pub fn read_with(src: Bytes, file: Str, opts: ReadOptions) -> Result<Board, KpcbFault> []
+    match sexprtree.parse(src)
+        Err(e) => Err(KpcbSyntax(file, sexprerr.line_of(e), sexprerr.col_of(e), without_position(e.message())))
+        Ok(t)  => board_of(t, file, opts)
+
+// The message of the S-expression reader without its leading
+// `line:col: `, which the fault carries as numbers.
+fn without_position(message: Str) -> Str
+    match str.index(message, ": ")
+        Some(i) => str.slice(message, i + 2, str.len(message))
+        None    => message

@@ -1,0 +1,150 @@
+// kpcbboard — the facts about a board that a housing and a fit check
+// need, and the questions asked of them.
+//
+// Every coordinate is in millimetres in the board file's frame: x grows
+// to the right and y grows downward, seen from the front side.  A side is
+// "F" for the front, which KiCad calls the top, and "B" for the back.
+// A board edge is named as it appears on the screen with the front side
+// up: "left" has the smaller x and "top" has the smaller y.
+
+use kpcbgeom
+use kpcboutline
+
+// A hole that a screw can pass through, with where it came from.
+//
+// `kind` is "np_pad" for a non-plated pad, "pad" for a plated pad of a
+// footprint named `MountingHole`, and "edge" for a circle on Edge.Cuts
+// of no more than the reader's hole limit.  `drill` is the hole's
+// diameter, or its smaller diameter for an oval, and `pad` is the
+// diameter of its copper pad, zero when it has none.  `owner` is the
+// reference of the footprint the pad belongs to and is empty for an
+// "edge" hole.
+pub struct Hole
+    x: Float
+    y: Float
+    drill: Float
+    pad: Float
+    kind: Str
+    owner: Str
+    line: Int
+    col: Int
+
+// A footprint placed on the board.
+//
+// `kind` is one of "connector", "led", "button", "module", "hole" and
+// "other", from the `Opening` field when the footprint has one and from
+// its reference and library name otherwise.  The courtyard `(cx0, cy0)`
+// to `(cx1, cy1)` is the box of the footprint's courtyard in board
+// coordinates, and `court` says where it came from: "courtyard", "pads"
+// when the footprint has no courtyard and the pads stand in for it, or
+// "point".  `model` is the file of the first 3D model, empty when there
+// is none; its offset, scale and rotation follow in KiCad's order and
+// units (millimetres, and degrees).  `height` is the part's height above
+// the board surface it is on, `height_source` is "field", "table:<row>"
+// or "none", and a height of zero with the source "none" is unknown.
+// `edge` is the board edge the courtyard crosses or touches, "left",
+// "right", "top" or "bottom" by the outward normal of that edge, or the
+// empty string; `edge_seg` is the index of that outline segment, which
+// runs from `outline[edge_seg]` to the next point, and `edge_gap` is the
+// distance from the courtyard to it.  `keys` and `vals` are the
+// footprint's fields.
+pub struct Footprint
+    ref: Str
+    value: Str
+    name: Str
+    x: Float
+    y: Float
+    rot: Float
+    side: Str
+    kind: Str
+    cx0: Float
+    cy0: Float
+    cx1: Float
+    cy1: Float
+    court: Str
+    model: Str
+    mox: Float
+    moy: Float
+    moz: Float
+    msx: Float
+    msy: Float
+    msz: Float
+    mrx: Float
+    mry: Float
+    mrz: Float
+    height: Float
+    height_source: Str
+    edge: Str
+    edge_seg: Int
+    edge_gap: Float
+    keys: [Str]
+    vals: [Str]
+    line: Int
+    col: Int
+
+// What a board file is read into.
+//
+// `outline` is the board's outline, a polygon with a positive
+// `signed_area`, and `cutouts` are the rings inside it with negative
+// ones.  `area` is the outline's area before the cut-outs are taken out.
+// `thickness` is the board's thickness from the file's `general` form,
+// 1.6 when the file gives none.  `version` is the header's version.
+pub struct Board
+    file: Str
+    version: Int
+    thickness: Float
+    outline: [Pt]
+    cutouts: [Loop]
+    area: Float
+    box: Rect
+    holes: [Hole]
+    parts: [Footprint]
+
+// The parts that are connectors, in file order.
+pub fn connectors(b: Board) -> [Footprint] []
+    list.filter(b.parts, p => p.kind == "connector")
+
+// The parts of one kind, in file order.
+pub fn of_kind(b: Board, kind: Str) -> [Footprint] []
+    list.filter(b.parts, p => p.kind == kind)
+
+// The parts on one side, "F" or "B".
+pub fn on_side(b: Board, side: Str) -> [Footprint] []
+    list.filter(b.parts, p => p.side == side)
+
+// The holes with a drill of at least `min_drill`, in file order.  A
+// housing passes the diameter of its screw, since a locating pin of a
+// connector is a non-plated hole too and carries no screw.
+pub fn mount_holes(b: Board, min_drill: Float) -> [Hole] []
+    list.filter(b.holes, h => h.drill >= min_drill)
+
+// The part with the reference `ref`, or `None`.
+pub fn part(b: Board, ref: Str) -> ?Footprint []
+    list.find(b.parts, p => p.ref == ref)
+
+// The height of the tallest part on `side`, zero when there is none.
+pub fn tallest(b: Board, side: Str) -> Float []
+    var best = 0.0
+    for p in b.parts
+        if p.side == side and p.kind != "hole"
+            best = math.max(best, p.height)
+    best
+
+// The value of the footprint's field `key`, compared without regard to
+// letter case, or `None`.
+pub fn field(p: Footprint, key: Str) -> ?Str []
+    lookup_field(p.keys, p.vals, key)
+
+// The value in `vals` at the position of the first of `keys` equal to
+// `key` without regard to letter case, or `None`.
+pub fn lookup_field(keys: [Str], vals: [Str], key: Str) -> ?Str []
+    let want = str.lower(key)
+    var out: ?Str = None
+    for i in 0..list.len(keys)
+        if out == None and str.lower(keys[i]) == want
+            out = Some(vals[i])
+    out
+
+// The courtyard of a footprint as a rectangle.
+pub fn court_rect(p: Footprint) -> Rect []
+    Rect { x0: p.cx0, y0: p.cy0, x1: p.cx1, y1: p.cy1 }

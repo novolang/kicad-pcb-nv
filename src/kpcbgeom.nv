@@ -1,0 +1,284 @@
+// kpcbgeom — the plane geometry the board reader and the housing need.
+//
+// Lengths are millimetres and angles are degrees unless a function says
+// radians.  The coordinate frame is the board file's: x grows to the
+// right and y grows downward, as on KiCad's screen with the front side
+// up.  Nothing here depends on the handedness except `rotate_local`,
+// which follows KiCad's rotation sense, and `signed_area`, whose sign
+// is stated at the function.
+//
+// A polygon is a list of points with the closing edge implied: the
+// last point is joined to the first and is never a copy of it.
+
+// A point of the board plane.
+pub struct Pt
+    x: Float
+    y: Float
+
+// An axis-aligned rectangle from its low corner to its high corner.
+pub struct Rect
+    x0: Float
+    y0: Float
+    x1: Float
+    y1: Float
+
+// The point (x, y).
+pub fn pt(x: Float, y: Float) -> Pt []
+    Pt { x: x, y: y }
+
+// The rectangle with the given corners, in any order.
+pub fn rect(xa: Float, ya: Float, xb: Float, yb: Float) -> Rect []
+    Rect { x0: math.min(xa, xb), y0: math.min(ya, yb), x1: math.max(xa, xb), y1: math.max(ya, yb) }
+
+// The distance between two points.
+pub fn dist(a: Pt, b: Pt) -> Float []
+    math.hypot(a.x - b.x, a.y - b.y)
+
+// The shoelace area of a polygon: positive when the points run from +x
+// towards +y around the inside, which on the board's y-down frame is
+// clockwise on the screen.  The magnitude is the enclosed area.
+pub fn signed_area(pts: [Pt]) -> Float []
+    let n = list.len(pts)
+    var acc = 0.0
+    for i in 0..n
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        acc += a.x * b.y - b.x * a.y
+    acc / 2.0
+
+// The same points in the opposite order.
+pub fn reversed(pts: [Pt]) -> [Pt] []
+    var out: [Pt] = []
+    let n = list.len(pts)
+    for i in 0..n
+        list.push(out, pts[n - 1 - i])
+    out
+
+// The smallest rectangle holding every point, or the zero rectangle
+// for an empty list.
+pub fn bounds(pts: [Pt]) -> Rect []
+    if list.len(pts) == 0
+        return Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    var r = Rect { x0: pts[0].x, y0: pts[0].y, x1: pts[0].x, y1: pts[0].y }
+    for p in pts
+        r = Rect { x0: math.min(r.x0, p.x),
+            y0: math.min(r.y0, p.y),
+            x1: math.max(r.x1, p.x),
+            y1: math.max(r.y1, p.y) }
+    r
+
+// The sine of an angle in degrees, exact for multiples of 90.
+pub fn sin_deg(deg: Float) -> Float []
+    let q = quarter_of(deg)
+    if q >= 0
+        match q
+            1 => 1.0
+            3 => -1.0
+            _ => 0.0
+    else
+        math.sin(deg * math.pi() / 180.0)
+
+// The cosine of an angle in degrees, exact for multiples of 90.
+pub fn cos_deg(deg: Float) -> Float []
+    let q = quarter_of(deg)
+    if q >= 0
+        match q
+            0 => 1.0
+            2 => -1.0
+            _ => 0.0
+    else
+        math.cos(deg * math.pi() / 180.0)
+
+// The quarter turn an angle in degrees is, 0 to 3, or -1 when it is not
+// a multiple of 90.
+fn quarter_of(deg: Float) -> Int
+    let turns = deg / 90.0
+    let whole = math.round(turns)
+    if math.abs(turns - whole) > 0.0000001
+        -1
+    else
+        let k = whole as Int % 4
+        if k < 0
+            k + 4
+        else
+            k
+
+// The board position of the footprint-local point (lx, ly) of a
+// footprint at `at` turned by `deg`.
+//
+// KiCad turns a footprint counter-clockwise as seen on the screen, whose
+// y axis points down, so a local point moves by
+// `x' = lx cos a + ly sin a` and `y' = -lx sin a + ly cos a`.
+pub fn rotate_local(lx: Float, ly: Float, at: Pt, deg: Float) -> Pt []
+    let s = sin_deg(deg)
+    let c = cos_deg(deg)
+    Pt { x: at.x + lx * c + ly * s, y: at.y - lx * s + ly * c }
+
+// Whether `p` lies inside the polygon, by the even-odd rule.  A point
+// on the boundary may answer either way; use `boundary_dist` to tell.
+pub fn inside(pts: [Pt], p: Pt) -> Bool []
+    let n = list.len(pts)
+    var hit = false
+    for i in 0..n
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        if (a.y > p.y) != (b.y > p.y)
+            let x_at = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+            if p.x < x_at
+                hit = not hit
+    hit
+
+// The distance from `p` to the segment from `a` to `b`.
+pub fn seg_dist(p: Pt, a: Pt, b: Pt) -> Float []
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 == 0.0
+        return dist(p, a)
+    let t = math.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    dist(p, Pt { x: a.x + t * dx, y: a.y + t * dy })
+
+// The distance from `p` to the nearest edge of the polygon.
+pub fn boundary_dist(pts: [Pt], p: Pt) -> Float []
+    let n = list.len(pts)
+    var best = math.infinity()
+    for i in 0..n
+        best = math.min(best, seg_dist(p, pts[i], pts[(i + 1) % n]))
+    best
+
+// The distance from a point to a rectangle, zero inside it.
+pub fn rect_dist(r: Rect, p: Pt) -> Float []
+    let dx = math.max(math.max(r.x0 - p.x, 0.0), p.x - r.x1)
+    let dy = math.max(math.max(r.y0 - p.y, 0.0), p.y - r.y1)
+    math.hypot(dx, dy)
+
+// Whether the segment from `a` to `b` has a point in the rectangle,
+// boundary included.  A clip against the four sides, parameter by
+// parameter along the segment.
+pub fn seg_hits_rect(a: Pt, b: Pt, r: Rect) -> Bool []
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    var t0 = 0.0
+    var t1 = 1.0
+    var alive = true
+    let ps = [-dx, dx, -dy, dy]
+    let qs = [a.x - r.x0, r.x1 - a.x, a.y - r.y0, r.y1 - a.y]
+    for k in 0..4
+        if ps[k] == 0.0
+            if qs[k] < 0.0
+                alive = false
+        else
+            let t = qs[k] / ps[k]
+            if ps[k] < 0.0
+                t0 = math.max(t0, t)
+            else
+                t1 = math.min(t1, t)
+    alive and t0 <= t1
+
+// The distance from the segment from `a` to `b` to the rectangle, zero
+// when they meet.
+pub fn seg_rect_dist(a: Pt, b: Pt, r: Rect) -> Float []
+    if seg_hits_rect(a, b, r)
+        return 0.0
+    let corners = [Pt { x: r.x0, y: r.y0 },
+        Pt { x: r.x1, y: r.y0 },
+        Pt { x: r.x1, y: r.y1 },
+        Pt { x: r.x0, y: r.y1 }]
+    var best = math.min(rect_dist(r, a), rect_dist(r, b))
+    for c in corners
+        best = math.min(best, seg_dist(c, a, b))
+    best
+
+// The angular step, in radians, at which a chord of a circle of radius
+// `r` stays within `tol` of the arc: the sagitta bound
+// `tol = r (1 - cos(step / 2))`.  A radius no larger than the tolerance
+// takes a quarter turn.
+fn arc_step(r: Float, tol: Float) -> Float
+    if r <= tol
+        math.pi() / 2.0
+    else
+        2.0 * math.acos(1.0 - tol / r)
+
+// The points of the arc of radius `r` about `c` that starts at the angle
+// `ta` and sweeps by `sweep` radians, with no chord more than `tol` from
+// the arc.  The first and last points are `first` and `last`, so the
+// ends of the arc are the exact ends a caller holds.
+fn arc_points(c: Pt, r: Float, ta: Float, sweep: Float, tol: Float, first: Pt, last: Pt) -> [Pt]
+    let n = math.max(1.0, math.ceil(math.abs(sweep) / arc_step(r, tol))) as Int
+    var out: [Pt] = [first]
+    for i in 1..n
+        let t = ta + sweep * i as Float / n as Float
+        list.push(out, Pt { x: c.x + r * math.cos(t), y: c.y + r * math.sin(t) })
+    list.push(out, last)
+    out
+
+// The points of the arc that starts at `a`, passes through `m` and ends
+// at `b`, from `a` to `b` inclusive, with no chord more than `tol` from
+// the arc.  The three points are collinear for a straight arc, which
+// answers the two ends.
+pub fn flatten_arc(a: Pt, m: Pt, b: Pt, tol: Float) -> [Pt] []
+    let d = 2.0 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y))
+    if math.abs(d) < 0.000000000001
+        return [a, b]
+    let a2 = a.x * a.x + a.y * a.y
+    let m2 = m.x * m.x + m.y * m.y
+    let b2 = b.x * b.x + b.y * b.y
+    let c = Pt { x: (a2 * (m.y - b.y) + m2 * (b.y - a.y) + b2 * (a.y - m.y)) / d,
+        y: (a2 * (b.x - m.x) + m2 * (a.x - b.x) + b2 * (m.x - a.x)) / d }
+    let ta = math.atan2(a.y - c.y, a.x - c.x)
+    let tb = math.atan2(b.y - c.y, b.x - c.x)
+    let turn = 2.0 * math.pi()
+    let ccw = (m.x - a.x) * (b.y - m.y) - (m.y - a.y) * (b.x - m.x) > 0.0
+    var sweep = tb - ta
+    if ccw
+        while sweep <= 0.0
+            sweep += turn
+    else
+        while sweep >= 0.0
+            sweep -= turn
+    arc_points(c, dist(c, a), ta, sweep, tol, a, b)
+
+// The points of the arc about `c` that starts at `a` and sweeps by
+// `sweep_deg` degrees, positive in the direction of increasing angle
+// of the board frame, which is clockwise on the screen.  This is the
+// form KiCad 5 and 6 wrote: a centre, a start point and an angle.
+pub fn flatten_sweep(c: Pt, a: Pt, sweep_deg: Float, tol: Float) -> [Pt] []
+    let ta = math.atan2(a.y - c.y, a.x - c.x)
+    let sweep = sweep_deg * math.pi() / 180.0
+    let tb = ta + sweep
+    let r = dist(c, a)
+    let b = Pt { x: c.x + r * math.cos(tb), y: c.y + r * math.sin(tb) }
+    arc_points(c, r, ta, sweep, tol, a, b)
+
+// The corners of the polygon that stands for the circle with centre `c`
+// through the point `e`, inscribed in the circle with no chord more than
+// `tol` from it, and at least eight.  The first corner is `e`.
+pub fn flatten_circle(c: Pt, e: Pt, tol: Float) -> [Pt] []
+    let r = dist(c, e)
+    let t0 = math.atan2(e.y - c.y, e.x - c.x)
+    let n = math.max(8.0, math.ceil(2.0 * math.pi() / arc_step(r, tol))) as Int
+    var out: [Pt] = [e]
+    for i in 1..n
+        let t = t0 + 2.0 * math.pi() * i as Float / n as Float
+        list.push(out, Pt { x: c.x + r * math.cos(t), y: c.y + r * math.sin(t) })
+    out
+
+// The points of the cubic Bezier curve with control points `p0` to
+// `p3`, from `p0` to `p3` inclusive, in equal steps of the parameter
+// whose count keeps the polyline within `tol` of the curve.
+pub fn flatten_bezier(p0: Pt, p1: Pt, p2: Pt, p3: Pt, tol: Float) -> [Pt] []
+    let d1 = math.hypot(p0.x - 2.0 * p1.x + p2.x, p0.y - 2.0 * p1.y + p2.y)
+    let d2 = math.hypot(p1.x - 2.0 * p2.x + p3.x, p1.y - 2.0 * p2.y + p3.y)
+    let n = math.max(1.0, math.ceil(math.sqrt(0.75 * math.max(d1, d2) / tol))) as Int
+    var out: [Pt] = [p0]
+    for i in 1..n
+        let t = i as Float / n as Float
+        let u = 1.0 - t
+        let w0 = u * u * u
+        let w1 = 3.0 * u * u * t
+        let w2 = 3.0 * u * t * t
+        let w3 = t * t * t
+        list.push(out, Pt { x: w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
+            y: w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y })
+    list.push(out, p3)
+    out

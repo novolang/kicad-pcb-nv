@@ -1,0 +1,112 @@
+// kpcb_outline_tests — joining drawing primitives into rings and
+// sorting the rings into an outline and its cut-outs, without a board
+// file around them.
+
+use std.test
+use kpcberr
+use kpcbgeom
+use kpcboutline
+
+fn p(x: Float, y: Float) -> Pt
+    kpcbgeom.pt(x, y)
+
+// An open primitive from (ax, ay) to (bx, by) at line `n`, column 1.
+fn seg(ax: Float, ay: Float, bx: Float, by: Float, n: Int) -> Prim
+    kpcboutline.open_prim([p(ax, ay), p(bx, by)], n, 1)
+
+// The four sides of a rectangle from (0, 0) to (w, h), in the order
+// the arguments pick and each in the direction the arguments pick.
+fn side_list(w: Float, h: Float) -> [Prim]
+    [seg(0.0, 0.0, w, 0.0, 1), seg(w, 0.0, w, h, 2), seg(w, h, 0.0, h, 3), seg(0.0, h, 0.0, 0.0, 4)]
+
+// The rings of `prims`, or an empty list when they are refused.
+fn rings(prims: [Prim]) -> [Loop]
+    match kpcboutline.join("f", prims, 0.01)
+        Ok(l)  => l
+        Err(_) => []
+
+// The refusal of joining `prims` as `code line:col`, or `ok`.
+fn join_fault(prims: [Prim]) -> Str
+    match kpcboutline.join("f", prims, 0.01)
+        Ok(_)  => "ok"
+        Err(e) => "${kpcberr.code_of(e)} ${kpcberr.line_of(e)}:${kpcberr.col_of(e)}"
+
+@test
+fn test_four_sides_in_order_make_one_ring_of_four_corners()
+    let l = rings(side_list(4.0, 3.0))
+    test.assert_eq(list.len(l), 1)
+    test.assert_eq(list.len(l[0].pts), 4)
+    test.assert_eq(l[0].area, 12.0)
+    test.assert_eq(l[0].line, 1)
+    test.assert(not l[0].circle)
+
+@test
+fn test_sides_in_any_order_and_either_direction_make_the_same_ring()
+    let s = side_list(4.0, 3.0)
+    let shuffled = [s[2], seg(0.0, 0.0, 0.0, 3.0, 5), s[1], seg(4.0, 0.0, 0.0, 0.0, 6)]
+    let l = rings(shuffled)
+    test.assert_eq(list.len(l), 1)
+    test.assert_eq(list.len(l[0].pts), 4)
+    test.assert_eq(math.abs(l[0].area), 12.0)
+
+@test
+fn test_closed_primitives_are_rings_of_their_own_and_a_circle_keeps_its_centre()
+    let sq = kpcboutline.closed_prim([p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)], 7, 3)
+    let c = kpcboutline.circle_prim([p(3.0, 1.0), p(1.0, 3.0), p(-1.0, 1.0), p(1.0, -1.0)], p(1.0, 1.0), 2.0, 9, 5)
+    let l = rings([sq, c])
+    test.assert_eq(list.len(l), 2)
+    test.assert_eq(l[0].area, 4.0)
+    test.assert_eq(l[0].line, 7)
+    test.assert_eq(l[0].col, 3)
+    test.assert(l[1].circle)
+    test.assert_eq(l[1].cx, 1.0)
+    test.assert_eq(l[1].r, 2.0)
+
+@test
+fn test_a_chain_that_nothing_continues_is_refused_at_its_last_primitive_and_its_end()
+    let s = side_list(4.0, 3.0)
+    test.assert_eq(join_fault([s[0], s[1], s[2]]), "open-outline 3:1")
+    match kpcboutline.join("f", [s[0], s[1], s[2]], 0.01)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(e.message(), "f:3:1: the Edge.Cuts outline is open: nothing continues it at (0, 3)")
+
+@test
+fn test_a_chain_that_returns_on_two_points_is_not_a_ring()
+    test.assert_eq(join_fault([seg(0.0, 0.0, 4.0, 0.0, 1), seg(4.0, 0.0, 0.0, 0.0, 2)]), "open-outline 1:1")
+
+@test
+fn test_a_polyline_primitive_that_closes_on_itself_is_a_ring()
+    let tri = kpcboutline.open_prim([p(0.0, 0.0), p(4.0, 0.0), p(0.0, 3.0), p(0.0, 0.0)], 5, 2)
+    let l = rings([tri])
+    test.assert_eq(list.len(l), 1)
+    test.assert_eq(list.len(l[0].pts), 3)
+    test.assert_eq(l[0].area, 6.0)
+
+@test
+fn test_classify_picks_the_largest_ring_as_the_outline_and_winds_both_signs()
+    let big = rings(side_list(10.0, 10.0))
+    let small = rings([kpcboutline.closed_prim([p(2.0, 2.0), p(2.0, 4.0), p(4.0, 4.0), p(4.0, 2.0)], 9, 1)])
+    match kpcboutline.classify("f", [small[0], big[0]])
+        Err(_) => test.assert(false)
+        Ok(o)  =>
+            test.assert_eq(o.outer.area, 100.0)
+            test.assert_eq(list.len(o.cuts), 1)
+            test.assert_eq(o.cuts[0].area, -4.0)
+            test.assert_eq(o.cuts[0].line, 9)
+
+@test
+fn test_classify_refuses_no_rings_a_second_board_and_an_island()
+    match kpcboutline.classify("f", [])
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(kpcberr.code_of(e), "no-outline")
+    let a = rings(side_list(10.0, 10.0))
+    let far = rings([kpcboutline.closed_prim([p(20.0, 0.0), p(24.0, 0.0), p(24.0, 4.0), p(20.0, 4.0)], 8, 2)])
+    match kpcboutline.classify("f", [a[0], far[0]])
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(e.message(),
+            "f:8:2: a second outline lies outside the first: a panel of several boards is not read")
+    let hole = rings([kpcboutline.closed_prim([p(1.0, 1.0), p(9.0, 1.0), p(9.0, 9.0), p(1.0, 9.0)], 6, 1)])
+    let island = rings([kpcboutline.closed_prim([p(4.0, 4.0), p(5.0, 4.0), p(5.0, 5.0), p(4.0, 5.0)], 7, 1)])
+    match kpcboutline.classify("f", [a[0], hole[0], island[0]])
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(kpcberr.code_of(e), "island")

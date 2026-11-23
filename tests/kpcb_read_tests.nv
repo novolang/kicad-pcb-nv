@@ -1,0 +1,386 @@
+// kpcb_read_tests — the board reader on boards written for this
+// package: the outline, the holes, the footprints, the edges, and the
+// refusals with their positions.  The boards are in tests/fixtures and
+// are written in the forms of KiCad 5, 6, 7, 8 and 9; every one of them
+// loads in KiCad 10 as well.
+
+use std.test
+use std.fs
+use kpcberr
+use kpcbgeom
+use kpcbboard
+use kpcbread
+
+// The fixture board `name`, read.
+fn load(name: Str) -> Result<Board, KpcbFault> [fs]
+    match fs.read_bytes("tests/fixtures/${name}.kicad_pcb")
+        Some(b) => kpcbread.read(b, "${name}.kicad_pcb")
+        None    => Err(KpcbNoOutline("missing fixture ${name}"))
+
+// The fixture board `name`, which must read.
+fn board(name: Str) -> Board [fs]
+    match load(name)
+        Ok(b)  => b
+        Err(e) => board_of_refusal(e.message())
+
+// A board that stands for a refusal, so a failing read shows its message
+// in the assertion that follows.
+fn board_of_refusal(message: Str) -> Board
+    Board { file: message,
+        version: 0,
+        thickness: 0.0,
+        outline: [],
+        cutouts: [],
+        area: 0.0,
+        box: kpcbgeom.rect(0.0, 0.0, 0.0, 0.0),
+        holes: [],
+        parts: [] }
+
+// The refusal message of the fixture `name`, or `ok`.
+fn refusal(name: Str) -> Str [fs]
+    match load(name)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+// The part with reference `ref` of the fixture `name`.
+fn part_of(b: Board, ref: Str) -> Footprint
+    match kpcbboard.part(b, ref)
+        Some(p) => p
+        None    => Footprint { ref: "missing ${ref}",
+            value: "",
+            name: "",
+            x: 0.0,
+            y: 0.0,
+            rot: 0.0,
+            side: "",
+            kind: "",
+            cx0: 0.0,
+            cy0: 0.0,
+            cx1: 0.0,
+            cy1: 0.0,
+            court: "",
+            model: "",
+            mox: 0.0,
+            moy: 0.0,
+            moz: 0.0,
+            msx: 0.0,
+            msy: 0.0,
+            msz: 0.0,
+            mrx: 0.0,
+            mry: 0.0,
+            mrz: 0.0,
+            height: 0.0,
+            height_source: "",
+            edge: "",
+            edge_seg: -1,
+            edge_gap: 0.0,
+            keys: [],
+            vals: [],
+            line: 0,
+            col: 0 }
+
+// ── A rectangle with four holes ─────────────────────────────────────
+
+@test
+fn test_a_rectangle_reads_as_four_corners_with_the_analytic_area() [fs]
+    let b = board("rect4")
+    test.assert_eq(b.version, 20241229)
+    test.assert_eq(b.thickness, 1.6)
+    test.assert_eq(list.len(b.outline), 4)
+    test.assert_eq(b.area, 1200.0)
+    test.assert_eq(b.box.x0, 100.0)
+    test.assert_eq(b.box.y1, 130.0)
+    test.assert_eq(list.len(b.cutouts), 0)
+
+@test
+fn test_four_non_plated_pads_are_four_mounting_holes_at_their_positions() [fs]
+    let b = board("rect4")
+    test.assert_eq(list.len(b.holes), 4)
+    let h = kpcbboard.mount_holes(b, 2.0)
+    test.assert_eq(list.len(h), 4)
+    test.assert_eq(h[0].x, 103.5)
+    test.assert_eq(h[0].y, 103.5)
+    test.assert_eq(h[3].x, 136.5)
+    test.assert_eq(h[3].y, 126.5)
+    test.assert_eq(h[0].drill, 3.2)
+    test.assert_eq(h[0].kind, "np_pad")
+    test.assert_eq(h[0].owner, "H1")
+    test.assert_eq(list.len(kpcbboard.mount_holes(b, 3.3)), 0)
+
+@test
+fn test_the_four_holes_are_footprints_of_kind_hole_with_no_edge() [fs]
+    let b = board("rect4")
+    test.assert_eq(list.len(kpcbboard.of_kind(b, "hole")), 4)
+    let h1 = part_of(b, "H1")
+    test.assert_eq(h1.edge, "")
+    test.assert_eq(h1.edge_seg, -1)
+    test.assert_eq(h1.height_source, "none")
+    test.assert_eq(kpcbboard.tallest(b, "F"), 0.0)
+
+// ── Rounded corners ─────────────────────────────────────────────────
+
+@test
+fn test_four_lines_and_four_arcs_out_of_order_and_reversed_join_into_one_ring() [fs]
+    let b = board("rounded")
+    // 40 x 30 with corners of radius 3: the area is 1200 - 4 r^2 (1 - pi/4).
+    let analytic = 1200.0 - 4.0 * 9.0 * (1.0 - math.pi() / 4.0)
+    test.assert(math.abs(b.area - analytic) / analytic < 0.001)
+    test.assert(list.len(b.outline) > 40)
+    test.assert_eq(b.box.x0, 100.0)
+    test.assert_eq(b.box.y0, 100.0)
+    test.assert_eq(b.box.x1, 140.0)
+    test.assert_eq(b.box.y1, 130.0)
+
+@test
+fn test_the_outline_has_the_positive_winding_whichever_way_the_file_drew_it() [fs]
+    let b = board("rounded")
+    test.assert(kpcbgeom.signed_area(b.outline) > 0.0)
+    let c = board("cutouts")
+    test.assert(kpcbgeom.signed_area(c.outline) > 0.0)
+
+@test
+fn test_an_arc_in_the_outline_stays_within_the_tolerance_of_its_circle() [fs]
+    let b = board("rounded")
+    // The top-right corner is an arc about (137, 103) of radius 3.
+    let centre = kpcbgeom.pt(137.0, 103.0)
+    var worst = 0.0
+    var seen = 0
+    for q in b.outline
+        if q.x > 137.0 and q.y < 103.0
+            seen += 1
+            worst = math.max(worst, math.abs(kpcbgeom.dist(q, centre) - 3.0))
+    test.assert(seen >= 8)
+    test.assert(worst < 0.000001)
+
+// ── Cut-outs ────────────────────────────────────────────────────────
+
+@test
+fn test_rings_inside_the_outline_are_cut_outs_with_negative_area() [fs]
+    let b = board("cutouts")
+    test.assert_eq(b.area, 1200.0)
+    test.assert_eq(list.len(b.cutouts), 2)
+    test.assert_eq(b.cutouts[0].area, -60.0)
+    test.assert(not b.cutouts[0].circle)
+    test.assert(b.cutouts[1].circle)
+    test.assert_eq(b.cutouts[1].cx, 132.0)
+    test.assert_eq(b.cutouts[1].cy, 115.0)
+    test.assert_eq(b.cutouts[1].r, 2.5)
+    test.assert(b.cutouts[1].area < 0.0)
+
+@test
+fn test_a_small_circle_on_edge_cuts_is_a_mounting_hole_of_kind_edge() [fs]
+    let b = board("cutouts")
+    test.assert_eq(list.len(b.holes), 1)
+    test.assert_eq(b.holes[0].kind, "edge")
+    test.assert_eq(b.holes[0].drill, 5.0)
+    test.assert_eq(b.holes[0].owner, "")
+    test.assert_eq(b.holes[0].x, 132.0)
+
+@test
+fn test_a_circle_above_the_hole_limit_is_a_cut_out_and_no_hole() [fs]
+    match fs.read_bytes("tests/fixtures/cutouts.kicad_pcb")
+        None    => test.assert(false)
+        Some(s) =>
+            var o = kpcbread.options()
+            o.hole_max = 4.0
+            match kpcbread.read_with(s, "c.kicad_pcb", o)
+                Err(_) => test.assert(false)
+                Ok(b)  =>
+                    test.assert_eq(list.len(b.holes), 0)
+                    test.assert_eq(list.len(b.cutouts), 2)
+
+// ── Footprints ──────────────────────────────────────────────────────
+
+@test
+fn test_a_connector_rotated_a_quarter_turn_has_its_courtyard_turned_with_it() [fs]
+    let b = board("usbc_board")
+    let j1 = part_of(b, "J1")
+    // Courtyard (-4.5, -4.3)..(1.7, 4.3) of a footprint at (101.5, 110)
+    // turned 90 degrees: x' = ly and y' = -lx.
+    test.assert_eq(j1.cx0, 97.2)
+    test.assert_eq(j1.cx1, 105.8)
+    test.assert_eq(j1.cy0, 108.3)
+    test.assert_eq(j1.cy1, 114.5)
+    test.assert_eq(j1.rot, 90.0)
+    test.assert_eq(j1.court, "courtyard")
+    test.assert_eq(j1.side, "F")
+
+@test
+fn test_a_connector_on_the_left_edge_faces_left_and_the_segment_is_the_left_edge() [fs]
+    let b = board("usbc_board")
+    let j1 = part_of(b, "J1")
+    test.assert_eq(j1.kind, "connector")
+    test.assert_eq(j1.edge, "left")
+    test.assert_eq(j1.edge_gap, 0.0)
+    // The outline runs (100,100) (130,100) (130,120) (100,120): segment 3
+    // closes it up the left side.
+    test.assert_eq(j1.edge_seg, 3)
+    test.assert_eq(b.outline[3].x, 100.0)
+    test.assert_eq(b.outline[0].x, 100.0)
+
+@test
+fn test_the_model_reference_keeps_its_path_offset_scale_and_rotation() [fs]
+    let b = board("usbc_board")
+    let j1 = part_of(b, "J1")
+    test.assert_eq(j1.model,
+        "\${KICAD8_3DMODEL_DIR}/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step")
+    test.assert_eq(j1.mox + j1.moy + j1.moz, 0.0)
+    test.assert_eq(j1.msx * j1.msy * j1.msz, 1.0)
+    test.assert_eq(j1.mrx + j1.mry + j1.mrz, 0.0)
+
+@test
+fn test_references_values_kinds_and_heights_of_a_populated_board() [fs]
+    let b = board("usbc_board")
+    test.assert_eq(list.len(b.parts), 7)
+    let sw = part_of(b, "SW1")
+    test.assert_eq(sw.value, "RESET")
+    test.assert_eq(sw.kind, "button")
+    test.assert_eq(sw.height, 1.6)
+    test.assert_eq(sw.height_source, "table:sw_spst_b3u")
+    let d1 = part_of(b, "D1")
+    test.assert_eq(d1.kind, "led")
+    test.assert_eq(d1.height_source, "table:led_0603")
+    let r1 = part_of(b, "R1")
+    test.assert_eq(r1.kind, "other")
+    test.assert_eq(r1.height, 0.45)
+    test.assert_eq(r1.height_source, "table:r_0603")
+    test.assert_eq(r1.edge, "")
+    test.assert(r1.edge_gap > 5.0)
+
+@test
+fn test_a_back_side_part_keeps_its_side_and_its_back_courtyard() [fs]
+    let b = board("usbc_board")
+    let c1 = part_of(b, "C1")
+    test.assert_eq(c1.side, "B")
+    test.assert_eq(c1.court, "courtyard")
+    test.assert_eq(list.len(kpcbboard.on_side(b, "B")), 1)
+    test.assert_eq(kpcbboard.tallest(b, "B"), 0.8)
+    test.assert_eq(kpcbboard.tallest(b, "F"), 3.3)
+
+@test
+fn test_a_locating_pin_of_a_connector_is_a_hole_but_no_screw_hole() [fs]
+    let b = board("usbc_board")
+    test.assert_eq(list.len(b.holes), 3)
+    let pin = b.holes[0]
+    test.assert_eq(pin.owner, "J1")
+    test.assert_eq(pin.drill, 0.65)
+    // The pin at the footprint's (-2, -2.5), turned 90 degrees about (101.5, 110).
+    test.assert_eq(pin.x, 99.0)
+    test.assert_eq(pin.y, 112.0)
+    let screws = kpcbboard.mount_holes(b, 2.0)
+    test.assert_eq(list.len(screws), 2)
+    test.assert_eq(screws[0].owner, "H1")
+
+@test
+fn test_the_edge_of_every_side_is_named_by_the_outward_normal() [fs]
+    let b = board("edges")
+    test.assert_eq(part_of(b, "J1").edge, "left")
+    test.assert_eq(part_of(b, "J2").edge, "right")
+    test.assert_eq(part_of(b, "J3").edge, "top")
+    test.assert_eq(part_of(b, "J4").edge, "bottom")
+    test.assert_eq(part_of(b, "J5").edge, "")
+    test.assert_eq(part_of(b, "J2").edge_seg, 1)
+    test.assert_eq(part_of(b, "J3").edge_seg, 0)
+    test.assert_eq(part_of(b, "J4").edge_seg, 2)
+    test.assert_eq(list.len(kpcbboard.connectors(b)), 6)
+
+@test
+fn test_a_part_a_few_tenths_inside_an_edge_counts_as_at_it_within_the_tolerance() [fs]
+    let b = board("edges")
+    let j6 = part_of(b, "J6")
+    test.assert_eq(j6.edge, "left")
+    test.assert_approx(j6.edge_gap, 0.3, 0.000001)
+    match fs.read_bytes("tests/fixtures/edges.kicad_pcb")
+        None    => test.assert(false)
+        Some(s) =>
+            var o = kpcbread.options()
+            o.edge_tol = 0.1
+            match kpcbread.read_with(s, "e.kicad_pcb", o)
+                Err(_) => test.assert(false)
+                Ok(c)  =>
+                    test.assert_eq(part_of(c, "J6").edge, "")
+                    test.assert_eq(part_of(c, "J1").edge, "left")
+
+// ── Other forms of the format ───────────────────────────────────────
+
+@test
+fn test_a_polygon_outline_and_a_back_side_header_with_a_height_field_read_as_kicad_7_wrote_them() [fs]
+    let b = board("kicad7_poly")
+    test.assert_eq(b.version, 20221018)
+    test.assert_eq(list.len(b.outline), 6)
+    test.assert_eq(b.area, 800.0)
+    let j2 = part_of(b, "J2")
+    test.assert_eq(j2.side, "B")
+    test.assert_eq(j2.height, 9.5)
+    test.assert_eq(j2.height_source, "field")
+    // Courtyard (-1.5, -5.2)..(1.5, 5.2) turned 270 degrees about (110, 120).
+    test.assert_eq(j2.cx0, 104.8)
+    test.assert_eq(j2.cx1, 115.2)
+    test.assert_eq(j2.cy0, 118.5)
+    test.assert_eq(j2.cy1, 121.5)
+
+@test
+fn test_a_kicad_5_module_with_fp_text_and_swept_arcs_reads_like_the_later_forms() [fs]
+    let b = board("kicad5_module")
+    test.assert_eq(b.version, 20171130)
+    // 35 x 30 with four corners of radius 5.
+    let analytic = 1050.0 - 4.0 * 25.0 * (1.0 - math.pi() / 4.0)
+    test.assert(math.abs(b.area - analytic) / analytic < 0.001)
+    let j1 = part_of(b, "J1")
+    test.assert_eq(j1.value, "USB_B_Micro")
+    test.assert_eq(j1.kind, "connector")
+    test.assert_eq(j1.edge, "right")
+    test.assert_eq(j1.height_source, "table:usb_micro")
+    test.assert_eq(j1.model, "\${KISYS3DMOD}/Connector_USB.3dshapes/USB_Micro-B_Molex-105017-0001.wrl")
+    // The oval drill of pad 6 is not a mounting hole: it is plated.
+    test.assert_eq(list.len(b.holes), 0)
+
+@test
+fn test_a_kicad_6_footprint_with_fp_text_on_the_back_reads() [fs]
+    let b = board("kicad6_fptext")
+    test.assert_eq(b.version, 20211014)
+    let r7 = part_of(b, "R7")
+    test.assert_eq(r7.value, "10k")
+    test.assert_eq(r7.side, "B")
+    test.assert_eq(r7.height, 0.45)
+    test.assert_eq(r7.cx0, 108.32)
+
+@test
+fn test_edge_cuts_drawn_inside_a_footprint_complete_the_outline() [fs]
+    let b = board("fp_edge")
+    test.assert_eq(b.area, 1200.0)
+    test.assert_eq(list.len(b.outline), 4)
+    let fr = part_of(b, "FR1")
+    test.assert_eq(fr.court, "point")
+    test.assert_eq(fr.edge, "bottom")
+
+@test
+fn test_a_bezier_on_edge_cuts_is_flattened_and_closes_the_ring() [fs]
+    let b = board("bezier")
+    // 20 x 20 plus a bulge of exactly 120 mm2 on the right.
+    test.assert(math.abs(b.area - 520.0) < 0.5)
+    test.assert_approx(b.box.x1, 127.5, 0.01)
+
+// ── Refusals ────────────────────────────────────────────────────────
+
+@test
+fn test_two_separate_outlines_are_refused_as_a_panel_at_the_second() [fs]
+    match load("panel")
+        Ok(_)  => test.assert(false)
+        Err(e) =>
+            test.assert_eq(kpcberr.code_of(e), "panel")
+            test.assert_eq(kpcberr.line_of(e), 43)
+            test.assert_eq(kpcberr.col_of(e), 2)
+            test.assert_eq(e.message(),
+                "panel.kicad_pcb:43:2: a second outline lies outside the first: a panel of several boards is not read")
+
+@test
+fn test_an_open_outline_is_refused_with_the_gap_and_the_last_primitive() [fs]
+    match load("open")
+        Ok(_)  => test.assert(false)
+        Err(e) =>
+            test.assert_eq(kpcberr.code_of(e), "open-outline")
+            test.assert_eq(kpcberr.line_of(e), 62)
+            test.assert_eq(kpcberr.col_of(e), 2)
+            test.assert_eq(e.message(),
+                "open.kicad_pcb:62:2: the Edge.Cuts outline is open: nothing continues it at (100, 100.3)")

@@ -1,0 +1,36 @@
+[package]
+name        = "kicad-pcb-nv"
+version     = "0.1.0"
+description = "Reads a KiCad board file (.kicad_pcb, KiCad 5 to 9 forms) into the facts a housing and a fit check need: the outline from the Edge.Cuts layer as closed polygons with the cut-outs, the mounting holes, and each footprint with its position, rotation and side, its courtyard box, its 3D model reference, a height and the board edge it faces.  Every refusal carries the file, line and column."
+license     = "Apache-2.0"
+
+# `experimental` because no program outside this repository has used the
+# package yet.
+stability   = "experimental"
+
+# `core`: arithmetic over bytes the caller already holds.  Every public
+# function declares `[]`.  The caller reads the file and hands the bytes
+# in.
+layer       = "core"
+
+category    = "encoding"
+
+tags        = ["kicad", "kicad_pcb", "pcb", "board-outline", "edge-cuts", "footprint", "enclosure", "housing"]
+repository  = "https://github.com/novolang/kicad-pcb-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.26.1"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "Reading a KiCad board file into outline, holes, footprints and heights"
+
+[dependencies]
+# sexpr-nv is a SIBLING PATH while it is unpublished: the registry has no
+# release of it yet.  `novo pkg publish` refuses a path, so the line
+# becomes a registry range (`^0.1.0`) once sexpr-nv is uploaded.
+sexpr-nv = { path = "../sexpr-nv" }
+
+# stl-nv is a SIBLING PATH for the same reason: it is unpublished.
+stl-nv = { path = "../stl-nv" }
