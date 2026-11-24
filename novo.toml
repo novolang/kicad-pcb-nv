@@ -27,10 +27,8 @@ novo        = ">= 0.26.1"
 "README.md" = "Reading a KiCad board file into outline, holes, footprints and heights"
 
 [dependencies]
-# sexpr-nv is a SIBLING PATH while it is unpublished: the registry has no
-# release of it yet.  `novo pkg publish` refuses a path, so the line
-# becomes a registry range (`^0.1.0`) once sexpr-nv is uploaded.
-sexpr-nv = { path = "../sexpr-nv" }
+# S-expression trees, the form a KiCad file is written in.
+sexpr-nv = "^0.1.0"
 
-# stl-nv is a SIBLING PATH for the same reason: it is unpublished.
-stl-nv = { path = "../stl-nv" }
+# STL meshes and their reader.
+stl-nv = "^0.1.0"
